@@ -1,0 +1,84 @@
+diff -ur a/source/blender/python/intern/bpy_rna.cc b/source/blender/python/intern/bpy_rna.cc
+--- a/source/blender/python/intern/bpy_rna.cc	2025-10-15 05:56:30.000000000 -0400
++++ b/source/blender/python/intern/bpy_rna.cc	2026-12-12 20:00:31.011433405 -0500
+@@ -325,14 +325,19 @@
+ 
+   while (!BLI_ghashIterator_done(&weakinfo_hash_iter)) {
+     PyObject *weakref = (PyObject *)BLI_ghashIterator_getKey(&weakinfo_hash_iter);
+-    PyObject *item = PyWeakref_GET_OBJECT(weakref);
+-    if (item != Py_None) {
++    PyObject *item;
++    int rc = PyWeakref_GetRef(weakref, &item);
++
++    if (rc < 0) {
++        PyErr_Clear();
++    } else if (rc == 1) {
+ 
+ #  ifdef DEBUG_RNA_WEAKREF
+       PyC_ObSpit("id_release_weakref item ", item);
+ #  endif
+ 
+       pyrna_invalidate((BPy_DummyPointerRNA *)item);
++      Py_DECREF(item);
+     }
+ 
+     Py_DECREF(weakref);
+@@ -4283,7 +4288,7 @@
+ }
+ 
+ /**
+- * \note Return value is borrowed, caller must #Py_INCREF.
++ * \note Return value is a strong reference.
+  */
+ static PyObject *pyrna_struct_bl_rna_find_subclass_recursive(PyObject *cls, const char *id)
+ {
+@@ -4298,18 +4303,24 @@
+     PyObject *value = nullptr;
+     while (PyDict_Next(subclasses, &pos, &key, &value)) {
+       BLI_assert(PyWeakref_CheckRef(value));
+-      PyObject *subcls = PyWeakref_GET_OBJECT(value);
+-      if (subcls != Py_None) {
++      PyObject *subcls;
++      int rc = PyWeakref_GetRef(value, &subcls);
++      if (rc < 0) {
++        PyErr_Clear();
++      } else if (rc == 1) {
+         BPy_StructRNA *py_srna = (BPy_StructRNA *)PyDict_GetItem(((PyTypeObject *)subcls)->tp_dict,
+                                                                  bpy_intern_str_bl_rna);
+         if (py_srna) {
+           StructRNA *srna = static_cast<StructRNA *>(py_srna->ptr->data);
+           if (STREQ(id, RNA_struct_identifier(srna))) {
++            Py_INCREF(subcls);
+             ret_test = subcls;
++            Py_DECREF(subcls);
+             break;
+           }
+         }
+         ret_test = pyrna_struct_bl_rna_find_subclass_recursive(subcls, id);
++        Py_DECREF(subcls);
+         if (ret_test) {
+           break;
+         }
+@@ -10023,8 +10034,12 @@
+     PyObject *value = nullptr;
+     while (PyDict_Next(subclasses, &pos, &key, &value)) {
+       BLI_assert(PyWeakref_CheckRef(value));
+-      PyObject *value_ref = PyWeakref_GET_OBJECT(value);
+-      if (value_ref == Py_None) {
++      PyObject *value_ref;
++      int rc = PyWeakref_GetRef(value, &value_ref);
++      if (rc < 0) {
++        PyErr_Clear();
++	continue;
++      } else if (rc == 0) {
+         continue;
+       }
+ 
+@@ -10042,6 +10057,7 @@
+       }
+ 
+       if (PyTypeObject *sub_cls_test = bpy_class_check_any_subclasses_registered(sub_cls)) {
++        Py_DECREF(value_ref);
+         return sub_cls_test;
+       }
+     }
