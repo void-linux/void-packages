@@ -1,0 +1,46 @@
+Fix Matrix_integer_dense._mod_int() on 32-bit platforms
+
+Since the FLINT nmod_mat backend landed, Matrix_cyclo_dense picks split
+primes just below MAX_MODULUS_multi_modular (~3.04e9).  On 32-bit that is
+above sys.maxsize, so _mod_int() raised "p too large" for every one of
+them.  Products and charpolys over cyclotomic fields failed outright, and
+_echelon_form_multimodular(), which treats ValueError as "bad prime, try
+the next one", walked down millions of primes while caching a reduction
+matrix for each one, until the doctest timed out or the process ran out
+of address space.
+
+The real limits for _mod_int_c() are mod_int (int64_t) and FLINT ulong.
+
+--- a/src/sage/matrix/matrix_integer_dense.pyx	2026-12-19 00:19:05.712111943 -0300
++++ b/src/sage/matrix/matrix_integer_dense.pyx	2026-12-19 00:19:18.839118840 -0300
+@@ -1689,8 +1689,20 @@
+             sage: M._mod_int(1000000)
+             [     1      2]
+             [999998      3]
++
++        Moduli above `2^{31}` work also on 32-bit platforms (this is
++        the range of primes used by :class:`Matrix_cyclo_dense`)::
++
++            sage: M._mod_int(3037000331)
++            [         1          2]
++            [3037000329          3]
+         """
+-        if modulus > sys.maxsize:
++        # ``_mod_int_c`` takes a ``mod_int``, which is ``int64_t`` on every
++        # platform, and the FLINT backend needs the modulus to fit in a
++        # ``ulong``.  Neither limit is ``sys.maxsize``, which is only
++        # `2^{31} - 1` on 32-bit platforms.
++        from sage.matrix.matrix_modn_dense_flint import MAX_MODULUS as MAX_MODULUS_FLINT
++        if modulus > 0x7fffffffffffffff or modulus >= MAX_MODULUS_FLINT:
+             raise ValueError("p too large")
+         return self._mod_int_c(modulus)
+ 
+@@ -1740,7 +1752,7 @@
+                 for j from 0 <= j < self._ncols:
+                     res_row_d[j] = <double>fmpz_fdiv_ui(fmpz_mat_entry(self._matrix,i,j), p)
+             return res_d
+-        elif p > MAX_MODULUS_FLINT:
++        elif p >= MAX_MODULUS_FLINT:
+             raise ValueError("p too large")
+         cdef Matrix_modn_dense_flint ans = Matrix_modn_dense_flint.__new__(Matrix_modn_dense_flint, parent)
+         ans._parent = parent

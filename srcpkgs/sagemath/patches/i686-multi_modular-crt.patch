@@ -1,0 +1,119 @@
+Fix MultiModularBasis CRT for moduli above 2^31 on 32-bit platforms
+
+mod_int is int64_t everywhere, but moduli and residues were passed to
+mpz_set_si(), which takes a C long (32 bits on i686).  With the primes
+around 3.04e9 that Matrix_cyclo_dense uses since the FLINT nmod_mat
+backend, the product and half-product came out negative and every
+lifted entry was off by +-(2^32 - p).
+
+Also reduce (b_i - z) mod m_i before multiplying by C_i: the unreduced
+value is up to 2*m_i, and 2*m_i*C_i overflows int64_t.  On 64-bit this
+was hidden because mpz_fdiv_ui() returns a 64-bit unsigned long, which
+made the expression unsigned.
+
+--- a/src/sage/arith/multi_modular.pyx	2026-12-19 01:37:44.447767568 -0300
++++ b/src/sage/arith/multi_modular.pyx	2026-12-19 01:38:35.788380293 -0300
+@@ -34,6 +34,22 @@
+ MAX_MODULUS = MOD_INT_MAX
+ 
+ 
++cdef inline void mpz_set_mod_int(mpz_t z, mod_int x) noexcept:
++    """
++    Set ``z`` to ``x``.
++
++    ``mod_int`` is ``int64_t`` on every platform, but ``mpz_set_si`` takes
++    a C ``long``, which only has 32 bits on 32-bit platforms; moduli and
++    residues above `2^{31}` would be silently truncated.
++    """
++    if <long>x == x:
++        mpz_set_si(z, <long>x)
++    else:
++        mpz_set_si(z, <long>(x >> 32))
++        mpz_mul_2exp(z, z, 32)
++        mpz_add_ui(z, z, <unsigned long>(x & <mod_int>0xffffffff))
++
++
+ cdef class MultiModularBasis_base():
+     r"""
+     This class stores a list of machine-sized prime numbers,
+@@ -75,6 +91,16 @@
+         sage: MultiModularBasis_base([p0, p1]).crt([p0-1, p1-1])
+         -1
+ 
++    Moduli above `2^{31}` also work on 32-bit platforms, where a C ``long``
++    is narrower than ``mod_int``::
++
++        sage: MultiModularBasis_base([p0]).crt([1])
++        1
++        sage: MultiModularBasis_base([p0]).crt([p0 - 1])
++        -1
++        sage: MultiModularBasis_base([p0, p1]).crt([-10^12 % p0, -10^12 % p1])
++        -1000000000000
++
+     If we add another bit to the prime length then there is an
+     overflow, as expected::
+ 
+@@ -450,10 +476,10 @@
+         cdef mpz_t z
+         mpz_init(z)
+         if start == 0:
+-            mpz_set_si(self.partial_products[0], self.moduli[0])
++            mpz_set_mod_int(self.partial_products[0], self.moduli[0])
+             start += 1
+         for i in range(start, self.n):
+-            mpz_set_si(z, self.moduli[i])
++            mpz_set_mod_int(z, self.moduli[i])
+             mpz_mul(self.partial_products[i], self.partial_products[i-1], z)
+         mpz_clear(z)
+         self._refresh_prod()
+@@ -559,18 +585,23 @@
+         cdef int i, s
+         cdef mpz_t u
+         cdef mod_int* m
++        cdef mod_int x
+         m = self.moduli + offset
+         mpz_init(u)
+         if offset == 0:
+             s = 1
+-            mpz_init_set_si(z, b[0])
++            mpz_init(z)
++            mpz_set_mod_int(z, b[0])
+             if b[0] == 0:
+                 while s < len and b[s] == 0:  # fast forward to first nonzero
+                     s += 1
+         else:
+             s = 0
+         for i in range(s, len):
+-            mpz_set_si(u, ((b[i] + m[i] - mpz_fdiv_ui(z, m[i])) * self.C[i]) % m[i])
++            # u = ((b_i - z) * C_i) % m_i; reduce b_i - z first, so that the
++            # product of two values below MOD_INT_MAX fits in a mod_int
++            x = mpz_fdiv_ui(z, m[i])
++            mpz_set_mod_int(u, (((b[i] + m[i] - x) % m[i]) * self.C[i]) % m[i])
+             mpz_mul(u, u, self.partial_products[i-1])
+             mpz_add(z, z, u)
+ 
+@@ -603,6 +634,7 @@
+         cdef int i, j
+         cdef mpz_t u
+         cdef mod_int* m
++        cdef mod_int x
+ 
+         m = self.moduli + offset
+         mpz_init(u)
+@@ -614,12 +646,14 @@
+         for j in range(vc):
+             i = s
+             if offset == 0:
+-                mpz_set_si(z[j], b[0][j])
++                mpz_set_mod_int(z[j], b[0][j])
+                 if b[0][j] == 0:
+                     while i < len and b[i][j] == 0:  # fast forward to first nonzero
+                         i += 1
+             while i < len:
+-                mpz_set_si(u, ((b[i][j] + m[i] - mpz_fdiv_ui(z[j], m[i])) * self.C[i]) % m[i])  # u = ((b_i - z) * C_i) % m_i
++                # u = ((b_i - z) * C_i) % m_i, reducing b_i - z first
++                x = mpz_fdiv_ui(z[j], m[i])
++                mpz_set_mod_int(u, (((b[i][j] + m[i] - x) % m[i]) * self.C[i]) % m[i])
+                 mpz_mul(u, u, self.partial_products[i-1])
+                 mpz_add(z[j], z[j], u)
+                 i += 1
