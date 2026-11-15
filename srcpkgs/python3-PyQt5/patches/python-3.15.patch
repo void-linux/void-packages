@@ -1,0 +1,149 @@
+diff -ur a/project.py b/project.py
+--- a/project.py	2024-07-13 05:45:28.944010700 -0400
++++ b/project.py	2026-11-29 20:43:05.454004587 -0500
+@@ -111,6 +111,9 @@
+ 
+         return dunder_init
+ 
++    def get_limited_abi_version(self):
++        return (3, 13, 0)
++
+     def get_options(self):
+         """ Return the sequence of configurable options. """
+ 
+diff -ur a/qpy/QtCore/qpycore_pyqtproperty.cpp b/qpy/QtCore/qpycore_pyqtproperty.cpp
+--- a/qpy/QtCore/qpycore_pyqtproperty.cpp	2024-07-13 05:45:29.048246400 -0400
++++ b/qpy/QtCore/qpycore_pyqtproperty.cpp	2026-11-29 20:43:05.454004587 -0500
+@@ -575,7 +575,7 @@
+ static qpycore_pyqtProperty *clone(qpycore_pyqtProperty *orig)
+ {
+     qpycore_pyqtProperty *pp = (qpycore_pyqtProperty *)PyType_GenericNew(
+-            Py_TYPE(orig), 0, 0);
++            Py_TYPE((PyObject *)orig), 0, 0);
+ 
+     if (pp)
+     {
+diff -ur a/qpy/QtCore/qpycore_pyqtslot.cpp b/qpy/QtCore/qpycore_pyqtslot.cpp
+--- a/qpy/QtCore/qpycore_pyqtslot.cpp	2024-07-13 05:45:29.057717600 -0400
++++ b/qpy/QtCore/qpycore_pyqtslot.cpp	2026-11-29 20:46:54.834612855 -0500
+@@ -101,8 +101,8 @@
+     else
+     {
+         // Use the value we have if one wasn't supplied.
+-        if (!self)
+-            self = instance();
++        if (self) Py_INCREF(self);
++        else self = instance();
+ 
+         // If self is NULL then we didn't have a method in the first place.
+         // Instead we had a callable that has been cleared during garbage
+@@ -111,13 +111,17 @@
+             return PyQtSlot::Ignored;
+ 
+         // See if the instance has gone (which isn't an error).
+-        if (self == Py_None)
++        if (self == Py_None) {
++            Py_DECREF(self);
+             return PyQtSlot::Ignored;
+-
++        }
++        
+         // If the receiver wraps a C++ object then ignore the call if it no
+         // longer exists.
+-        if (!no_receiver_check && PyObject_TypeCheck(self, sipSimpleWrapper_Type) && !sipGetAddress((sipSimpleWrapper *)self))
++        if (!no_receiver_check && PyObject_TypeCheck(self, sipSimpleWrapper_Type) && !sipGetAddress((sipSimpleWrapper *)self)) {
++            Py_DECREF(self);
+             return PyQtSlot::Ignored;
++        }
+ 
+         sipMethodDef callable_m;
+ 
+@@ -128,6 +132,7 @@
+ #endif
+ 
+         callable = sipFromMethod(&callable_m);
++        Py_DECREF(self);
+     }
+ 
+     // Convert the C++ arguments to Python objects.
+@@ -188,12 +193,15 @@
+         if (other)
+             return false;
+ 
+-        return (mfunc == callable_m.pm_function
+-                && instance() == callable_m.pm_self
++        PyObject *instance_obj = instance();
++        bool res = (mfunc == callable_m.pm_function
++                && instance_obj == callable_m.pm_self
+ #if PY_MAJOR_VERSION < 3
+                 && mclass == callable_m.pm_class
+ #endif
+                 );
++        Py_XDECREF(instance_obj);
++        return res;
+     }
+ 
+     if (!other)
+@@ -217,11 +225,18 @@
+ // Get the instance object.
+ PyObject *PyQtSlot::instance() const
+ {
++    PyObject *instance_obj;
++
+     // Use the weak reference if possible.
+-    if (mself_wr)
+-        return PyWeakref_GetObject(mself_wr);
++    if (mself_wr) {
++        if (PyWeakref_GetRef(mself_wr, &instance_obj) < 0)
++            instance_obj = NULL;
++    } else {
++        instance_obj = mself;
++        Py_XINCREF(instance_obj);
++    }
+ 
+-    return mself;
++    return instance_obj;
+ }
+ 
+ 
+diff -ur a/qpy/QtCore/qpycore_qobject_helpers.cpp b/qpy/QtCore/qpycore_qobject_helpers.cpp
+--- a/qpy/QtCore/qpycore_qobject_helpers.cpp	2024-07-13 05:45:29.065736500 -0400
++++ b/qpy/QtCore/qpycore_qobject_helpers.cpp	2026-11-29 20:44:22.169208020 -0500
+@@ -50,7 +50,7 @@
+ const QMetaObject *qpycore_qobject_metaobject(sipSimpleWrapper *pySelf,
+         sipTypeDef *base)
+ {
+-    sipWrapperType *wt = (pySelf ? (sipWrapperType *)Py_TYPE(pySelf) : 0);
++    sipWrapperType *wt = (pySelf ? (sipWrapperType *)Py_TYPE((PyObject *)pySelf) : 0);
+ 
+     return qpycore_get_qmetaobject(wt, base);
+ }
+@@ -64,7 +64,7 @@
+     if (!pySelf)
+         return -1;
+ 
+-    return qt_metacall_worker(pySelf, Py_TYPE(pySelf), base, _c, _id, _a);
++    return qt_metacall_worker(pySelf, Py_TYPE((PyObject *)pySelf), base, _c, _id, _a);
+ }
+ 
+ 
+@@ -236,16 +236,16 @@
+ 
+     // We only need to look at the MRO if the object is a wrapped type (rather
+     // than a user sub-class).
+-    if (base_pytype != Py_TYPE(pySelf))
++    if (base_pytype != Py_TYPE((PyObject *)pySelf))
+     {
+         PyObject *mro;
+ 
+ #if PY_VERSION_HEX >= 0x03040000
+-        mro = PyObject_GetAttr((PyObject *)Py_TYPE(pySelf),
++        mro = PyObject_GetAttr((PyObject *)Py_TYPE((PyObject *)pySelf),
+                 qpycore_dunder_mro);
+         Q_ASSERT(mro);
+ #else
+-        mro = Py_TYPE(pySelf)->tp_mro;
++        mro = Py_TYPE((PyObject *)pySelf)->tp_mro;
+ #endif
+ 
+         for (Py_ssize_t i = 0; i < PyTuple_Size(mro); ++i)
