@@ -1,0 +1,381 @@
+From b5248b828fd12159898fb93cf6c7498bd3411b7f Mon Sep 17 00:00:00 2001
+From: cxzhong <chenxin.zhong@outlook.com>
+Date: Tue, 27 Oct 2026 20:26:07 +0800
+Subject: [PATCH] Replace weak reference APIs removed in Python 3.15
+
+---
+ src/sage/misc/weak_dict.pyx        | 111 +++++++++++++++++++++--------
+ src/sage/structure/coerce.pyx      |  10 +--
+ src/sage/structure/coerce_dict.pyx |  43 +++++++----
+ 3 files changed, 118 insertions(+), 46 deletions(-)
+
+diff --git a/src/sage/misc/weak_dict.pyx b/src/sage/misc/weak_dict.pyx
+index d4d08e96aa5..2191e3a01ce 100644
+--- a/src/sage/misc/weak_dict.pyx
++++ b/src/sage/misc/weak_dict.pyx
+@@ -104,6 +104,52 @@ Note that Sage's weak value dictionary is actually an instance of
+     sage: issubclass(sage.misc.weak_dict.WeakValueDictionary, dict)
+     True
+ 
++TESTS:
++
++Reading a weak value must not leak a strong reference (:issue:`43054`)::
++
++    sage: from sage.misc.weak_dict import WeakValueDictionary
++    sage: from sys import getrefcount
++    sage: class Value: pass
++    sage: value = Value()
++    sage: D = WeakValueDictionary({0: value})
++    sage: count = getrefcount(value)
++    sage: for _ in range(10):
++    ....:     assert D[0] is value
++    ....:     assert D.get(0) is value
++    ....:     assert D.setdefault(0, None) is value
++    ....:     assert 0 in D
++    sage: getrefcount(value) == count
++    True
++
++A suspended iterator must not keep its last value alive. Dead references
++awaiting removal must still behave like missing entries::
++
++    sage: for method in ('__iter__', 'values', 'items'):
++    ....:     value = Value()
++    ....:     value_ref = weakref.ref(value)
++    ....:     D = WeakValueDictionary({0: value})
++    ....:     it = getattr(D, method)()
++    ....:     entry = next(it)
++    ....:     del entry, value
++    ....:     assert value_ref() is None
++    ....:     assert 0 not in D
++    ....:     assert D.get(0, 'missing') == 'missing'
++    ....:     for get_value in (D.__getitem__, D.pop):
++    ....:         try:
++    ....:             get_value(0)
++    ....:         except KeyError:
++    ....:             pass
++    ....:         else:
++    ....:             raise AssertionError('dead value was returned')
++    ....:     assert list(D.values()) == []
++    ....:     assert list(D.items()) == []
++    ....:     replacement = Value()
++    ....:     assert D.setdefault(0, replacement) is replacement
++    ....:     it.close()
++    ....:     assert D.pop(0) is replacement
++    ....:     assert len(D) == 0
++
+ See :issue:`13394` for a discussion of some of the design considerations.
+ """
+ # ****************************************************************************
+@@ -124,19 +170,24 @@ from copy import deepcopy
+ from cpython.dict cimport PyDict_SetItem, PyDict_Next
+ from cpython.tuple cimport PyTuple_GET_SIZE, PyTuple_New
+ from cpython.weakref cimport PyWeakref_NewRef
+-from cpython.ref cimport Py_INCREF
++from cpython.ref cimport Py_INCREF, Py_DECREF
+ from sage.cpython.dict_del_by_value cimport *
+ 
+ 
+ cdef extern from "Python.h":
+-    PyObject* Py_None
+-    # we need this redefinition because we want to be able to call
+-    # PyWeakref_GetObject with borrowed references. This is the recommended
+-    # strategy according to Cython/Includes/cpython/__init__.pxd
+-    PyObject* PyWeakref_GetObject(PyObject *ref)
++    int PyWeakref_GetRef(object ref, PyObject** pobj) except -1
+     int PyTuple_SetItem(PyObject *op, Py_ssize_t i, PyObject *newitem) except -1
+ 
+ 
++cdef inline object _from_owned_reference(PyObject* obj):
++    """
++    Transfer a non-NULL owned reference to a Cython-managed object.
++    """
++    value = <object>obj
++    Py_DECREF(value)
++    return value
++
++
+ cdef class WeakValueDictEraser:
+     """
+     Erases items from a :class:`sage.misc.weak_dict.WeakValueDictionary` when
+@@ -205,7 +256,7 @@ cdef class WeakValueDictEraser:
+             sage: len(D)  # indirect doctest
+             0
+         """
+-        cdef WeakValueDictionary D = <object> PyWeakref_GetObject(<PyObject*> self.D)
++        cdef WeakValueDictionary D = self.D()
+         if D is None:
+             return
+         # The situation is the following:
+@@ -464,9 +515,9 @@ cdef class WeakValueDictionary(dict):
+         """
+         cdef PyObject* wr = PyDict_GetItemWithError(self, k)
+         if wr != NULL:
+-            out = PyWeakref_GetObject(wr)
+-            if out != Py_None:
+-                return <object>out
++            out = (<object>wr)()
++            if out is not None:
++                return out
+         self._set_item(k, default)
+         return default
+ 
+@@ -584,12 +635,11 @@ cdef class WeakValueDictionary(dict):
+         cdef PyObject* wr = PyDict_GetItemWithError(self, k)
+         if wr == NULL:
+             raise KeyError(k)
+-        cdef PyObject* outref = PyWeakref_GetObject(wr)
+-        if outref == Py_None:
++        out = (<object>wr)()
++        if out is None:
+             raise KeyError(k)
+-        # we turn the output into a new reference before deleting the item,
+-        # because the deletion can cause any kind of havoc.
+-        out = <object>outref
++        # Keep a strong reference while deleting the item, because the
++        # deletion can cause any kind of havoc.
+         del self[k]
+         return out
+ 
+@@ -659,10 +709,10 @@ cdef class WeakValueDictionary(dict):
+         cdef PyObject * wr = PyDict_GetItemWithError(self, k)
+         if wr == NULL:
+             return d
+-        out = PyWeakref_GetObject(wr)
+-        if out == Py_None:
++        out = (<object>wr)()
++        if out is None:
+             return d
+-        return <object>out
++        return out
+ 
+     def __getitem__(self, k):
+         """
+@@ -697,10 +747,10 @@ cdef class WeakValueDictionary(dict):
+         cdef PyObject* wr = PyDict_GetItemWithError(self, k)
+         if wr == NULL:
+             raise KeyError(k)
+-        out = PyWeakref_GetObject(wr)
+-        if out == Py_None:
++        out = (<object>wr)()
++        if out is None:
+             raise KeyError(k)
+-        return <object>out
++        return out
+ 
+     def __contains__(self, k):
+         """
+@@ -738,7 +788,7 @@ cdef class WeakValueDictionary(dict):
+             TypeError: ...mutable matrices are unhashable...
+         """
+         cdef PyObject* wr = PyDict_GetItemWithError(self, k)
+-        return (wr != NULL) and (PyWeakref_GetObject(wr) != Py_None)
++        return (wr != NULL) and ((<object>wr)() is not None)
+ 
+     # def __len__(self):
+     # since GC is not deterministic, neither is the length of a WeakValueDictionary,
+@@ -777,7 +827,7 @@ cdef class WeakValueDictionary(dict):
+                 # this check does not really say anything: by the time
+                 # the key makes it to the customer, it may have already turned
+                 # invalid. It's a cheap check, though.
+-                if PyWeakref_GetObject(wr)!=Py_None:
++                if (<object>wr)() is not None:
+                     yield <object>key
+         finally:
+             self._exit_iter()
+@@ -848,13 +898,15 @@ cdef class WeakValueDictionary(dict):
+         """
+         cdef PyObject *key
+         cdef PyObject *wr
++        cdef PyObject *out
+         cdef Py_ssize_t pos = 0
+         try:
+             self._enter_iter()
+             while PyDict_Next(self, &pos, &key, &wr):
+-                out = PyWeakref_GetObject(wr)
+-                if out != Py_None:
+-                    yield <object>out
++                if PyWeakref_GetRef(<object>wr, &out):
++                    # Transfer the reference directly to the yielded value so
++                    # that the suspended generator does not keep it alive.
++                    yield _from_owned_reference(out)
+         finally:
+             self._exit_iter()
+ 
+@@ -950,13 +1002,14 @@ cdef class WeakValueDictionary(dict):
+         """
+         cdef PyObject *key
+         cdef PyObject *wr
++        cdef PyObject *out
+         cdef Py_ssize_t pos = 0
+         try:
+             self._enter_iter()
+             while PyDict_Next(self, &pos, &key, &wr):
+-                out = PyWeakref_GetObject(wr)
+-                if out != Py_None:
+-                    yield <object>key, <object>out
++                if PyWeakref_GetRef(<object>wr, &out):
++                    # As in values(), do not retain the value across yield.
++                    yield <object>key, _from_owned_reference(out)
+         finally:
+             self._exit_iter()
+ 
+diff --git a/src/sage/structure/coerce.pyx b/src/sage/structure/coerce.pyx
+index 6f91288945e..4aa5c580d0f 100644
+--- a/src/sage/structure/coerce.pyx
++++ b/src/sage/structure/coerce.pyx
+@@ -77,7 +77,7 @@ see the documentation for :class:`~sage.structure.parent.Parent`.
+ from cpython.object cimport (PyTypeObject, PyObject_CallObject,
+                              PyObject_RichCompare, Py_TYPE,
+                              Py_EQ, Py_NE, Py_LT, Py_LE, Py_GT)
+-from cpython.weakref cimport PyWeakref_GET_OBJECT, PyWeakref_NewRef
++from cpython.weakref cimport PyWeakref_NewRef
+ from libc.string cimport strncmp
+ cimport gmpy2
+ 
+@@ -1545,16 +1545,16 @@ cdef class CoercionModel:
+                 return None
+             R_map_ref, S_map_ref = refs
+             if R_map_ref is None:
+-                S_map = <object>PyWeakref_GET_OBJECT(S_map_ref)
++                S_map = S_map_ref()
+                 if S_map is not None:
+                     return None, S_map
+             elif S_map_ref is None:
+-                R_map = <object>PyWeakref_GET_OBJECT(R_map_ref)
++                R_map = R_map_ref()
+                 if R_map is not None:
+                     return R_map, None
+             else:
+-                R_map = <object>PyWeakref_GET_OBJECT(R_map_ref)
+-                S_map = <object>PyWeakref_GET_OBJECT(S_map_ref)
++                R_map = R_map_ref()
++                S_map = S_map_ref()
+                 if R_map is not None and S_map is not None:
+                     return R_map, S_map
+         except KeyError:
+diff --git a/src/sage/structure/coerce_dict.pyx b/src/sage/structure/coerce_dict.pyx
+index cb848a42a5a..8e5884f4607 100644
+--- a/src/sage/structure/coerce_dict.pyx
++++ b/src/sage/structure/coerce_dict.pyx
+@@ -67,7 +67,6 @@ cimport cython
+ from cpython.object cimport *
+ from cpython.ref cimport Py_XINCREF, Py_XDECREF, Py_CLEAR
+ from cpython.tuple cimport PyTuple_New
+-from cpython.weakref cimport PyWeakref_GetObject, PyWeakref_GET_OBJECT
+ from cysignals.memory cimport check_calloc, sig_free
+ 
+ cdef extern from "Python.h":
+@@ -85,7 +84,7 @@ cdef inline bint is_dead_keyedref(x) noexcept:
+     """
+     if type(x) is not KeyedRef:
+         return False
+-    return PyWeakref_GET_OBJECT(x) is <PyObject*>None
++    return x() is None
+ 
+ 
+ # Unique sentinel to indicate a deleted cell
+@@ -235,7 +234,7 @@ cdef class MonoDictEraser:
+             sage: len(D) # indirect doctest
+             0
+         """
+-        cdef MonoDict md = <MonoDict>PyWeakref_GetObject(self.D)
++        cdef MonoDict md = self.D()
+         if md is None or not md.mask:
+             return
+         cdef mono_cell* cursor = md.lookup(unwrap(r.key))
+@@ -360,6 +359,26 @@ cdef class MonoDict:
+         sage: len(M)
+         1
+ 
++    Reading weak values must not keep them alive (:issue:`43054`)::
++
++        sage: import sys
++        sage: from weakref import ref
++        sage: from sage.structure.coerce_dict import TripleDict
++        sage: for cls, key in [(MonoDict, 0), (TripleDict, (0, 0, 0))]:
++        ....:     value = Foo()
++        ....:     D = cls(weak_values=True)
++        ....:     D[key] = value
++        ....:     count = sys.getrefcount(value)
++        ....:     for _ in range(10):
++        ....:         assert D[key] is value
++        ....:         assert key in D
++        ....:         assert list(D.items()) == [(key, value)]
++        ....:     assert sys.getrefcount(value) == count
++        ....:     wr = ref(value)
++        ....:     del value
++        ....:     assert wr() is None
++        ....:     assert len(D) == 0
++
+    Note that ``MW`` also accepts values that do not allow for weak references::
+ 
+         sage: MW[k] = int(5)
+@@ -656,7 +675,7 @@ cdef class MonoDict:
+         # we know that it's alive.
+         value = <object>cursor.value
+         if type(value) is KeyedRef:
+-            value = <object>PyWeakref_GET_OBJECT(value)
++            value = value()
+             if value is None:
+                 raise KeyError(k)
+         return value
+@@ -795,12 +814,12 @@ cdef class MonoDict:
+                 key = <object>(cursor.key_weakref)
+                 value = <object>(cursor.value)
+                 if type(key) is KeyedRef:
+-                    key = <object>PyWeakref_GET_OBJECT(key)
++                    key = key()
+                     if key is None:
+                         print("found defunct key")
+                         continue
+                 if type(value) is KeyedRef:
+-                    value = <object>PyWeakref_GET_OBJECT(value)
++                    value = value()
+                     if value is None:
+                         print("found defunct value")
+                         continue
+@@ -962,7 +981,7 @@ cdef class TripleDictEraser:
+             sage: len(T)    # indirect doctest
+             0
+         """
+-        cdef TripleDict td = <TripleDict>PyWeakref_GetObject(self.D)
++        cdef TripleDict td = self.D()
+         if td is None or not td.mask:
+             return
+         k1, k2, k3 = r.key
+@@ -1320,7 +1339,7 @@ cdef class TripleDict:
+             raise KeyError((k1, k2, k3))
+         value = <object>cursor.value
+         if type(value) is KeyedRef:
+-            value = <object>PyWeakref_GET_OBJECT(value)
++            value = value()
+             if value is None:
+                 raise KeyError((k1, k2, k3))
+         return value
+@@ -1460,22 +1479,22 @@ cdef class TripleDict:
+                 key3 = <object>(cursor.key_weakref3)
+                 value = <object>(cursor.value)
+                 if type(key1) is KeyedRef:
+-                    key1 = <object>PyWeakref_GET_OBJECT(key1)
++                    key1 = key1()
+                     if key1 is None:
+                         print("found defunct key1")
+                         continue
+                 if type(key2) is KeyedRef:
+-                    key2 = <object>PyWeakref_GET_OBJECT(key2)
++                    key2 = key2()
+                     if key2 is None:
+                         print("found defunct key2")
+                         continue
+                 if type(key3) is KeyedRef:
+-                    key3 = <object>PyWeakref_GET_OBJECT(key3)
++                    key3 = key3()
+                     if key3 is None:
+                         print("found defunct key3")
+                         continue
+                 if type(value) is KeyedRef:
+-                    value = <object>PyWeakref_GET_OBJECT(value)
++                    value = value()
+                     if value is None:
+                         print("found defunct value")
+                         continue
