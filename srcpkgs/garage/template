@@ -1,18 +1,68 @@
 # Template file for 'garage'
 pkgname=garage
-version=2.3.0
+version=2.6.0
 revision=1
+_webadmin_version=0.2.3
 build_style=cargo
+build_helper="qemu"
+build_wrksrc="garage"
+configure_args="--no-default-features --features consul-discovery,kubernetes-discovery
+ --features fjall,k2v,lmdb,metrics,sqlite,syslog,system-libs,telemetry-otlp"
 make_install_args="--path src/garage"
 hostmakedepends="pkg-config"
 makedepends="libzstd-devel libsodium-devel sqlite-devel"
 short_desc="Distributed S3 object storage service tailored for self-hosting"
-maintainer="Toyam Cox <Vaelatern@voidlinux.org>"
+maintainer="classabbyamp <void@placeviolette.net>"
 license="AGPL-3.0-only"
 homepage="https://garagehq.deuxfleurs.fr/"
-distfiles="https://git.deuxfleurs.fr/Deuxfleurs/garage/archive/v${version}.tar.gz"
-checksum=b83a981677676b35400bbbaf20974c396f32da31c7c7630ce55fc3e62c0e2e01
+distfiles="https://git.deuxfleurs.fr/Deuxfleurs/garage/archive/v${version}.tar.gz
+ https://git.deuxfleurs.fr/Deuxfleurs/garage-webadmin/archive/v${_webadmin_version}.tar.gz>webadmin-${_webadmin_version}.tar.gz"
+checksum="cbe5d9fc04fe8e8d24c15c399edfb08b550b49beaa86577af4d9b55f3ef46cea
+ 0cb41da740dc889a4e3daf1ce59258d7ea6fb9daab0e035581744d67b3a17efc"
 
-post_install() {
+build_options="webadmin"
+desc_option_webadmin="build the web administration dashboard"
+
+case "$XBPS_MACHINE" in
+	i686*) ;; # no rolldown binary for i686
+	*)
+		build_options_default="webadmin"
+		hostmakedepends+=" nodejs"
+		configure_args+=" --features webadmin"
+	;;
+esac
+
+pre_build() {
+	if [ "$build_option_webadmin" ]; then
+		cd "$wrksrc/garage-webadmin"
+		npm install $_npm_args
+		npm run build:integrated
+		export GARAGE_WEBADMIN_DIST="$(pwd)/dist"
+	fi
+
+	# workaround the cc-rs mixing CFLAGS for host and target.
+	# https://github.com/rust-lang/cc-rs/issues/1469
+	export CFLAGS_${RUST_BUILD//-/_}="${CFLAGS_host}" \
+		CXXFLAGS_${RUST_BUILD//-/_}="${CXXFLAGS_host}" \
+		LDFLAGS_${RUST_BUILD//-/_}="${LDFLAGS_host}" \
+		CFLAGS_${RUST_TARGET//-/_}="${CFLAGS}" \
+		CXXFLAGS_${RUST_TARGET//-/_}="${CXXFLAGS}" \
+		LDFLAGS_${RUST_TARGET//-/_}="${LDFLAGS}" \
+		CFLAGS="" CXXFLAGS="" LDFLAGS=""
+}
+
+pre_check() {
+	if [ "$build_option_webadmin" ]; then
+		export GARAGE_WEBADMIN_DIST="$wrksrc/garage-webadmin/dist"
+	fi
+}
+
+do_install() {
+	vbin "target/$RUST_TARGET/release/garage"
 	vlicense LICENSE
+	for sh in bash fish zsh; do
+		vtargetrun "${DESTDIR}/usr/bin/garage" completions "$sh" > "garage.$sh"
+		vcompletion "garage.$sh" "$sh"
+	done
+	vsv garage
 }
