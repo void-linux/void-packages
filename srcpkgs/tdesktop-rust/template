@@ -9,7 +9,6 @@ short_desc="Rust libraries required by Telegram Desktop"
 maintainer="Orphan <orphan@voidlinux.org>"
 license="Apache-2.0, MIT, GPL-3.0-or-later"
 homepage="https://github.com/i582/wallet-engine"
-
 distfiles="
  https://codeload.github.com/dkaraush/tlottie/tar.gz/92df98dc209bc39b1e567ec74a8c86a0af5239de>tlottie.tar.gz
  https://codeload.github.com/i582/wallet-engine/tar.gz/e59e0d89d7ee90c388bf36e3334c5b276f396697>wallet-engine.tar.gz
@@ -17,7 +16,6 @@ distfiles="
  https://codeload.github.com/desktop-app/tmath/tar.gz/07d318749f99f6fb876d94191fb816595eb32eb3>tmath.tar.gz
  https://codeload.github.com/desktop-app/tmarkdown/tar.gz/dd7cf4866be733acc1e22becc257143f4720c198>tmarkdown.tar.gz
 "
-
 checksum="
  7855c45912e59c51fbc530af5e849d6867e52e4d64a0117815add728e5cbee92
  45d22ed481dc4fab07390abfa811c095c424e11c745e87b9d0d27b40efa17da2
@@ -25,137 +23,68 @@ checksum="
  1d766ae406eb0499f0dabddd30ac89dbd5221dee849f5b5e99183f3a07bdb1fb
  c4568ae93feb714d717d046918a002a077ff4a5eebb8d9471cdfbe8968bdbaeb
 "
-
-skip_extraction="
- tlottie.tar.gz
- wallet-engine.tar.gz
- tinylid.tar.gz
- tmath.tar.gz
- tmarkdown.tar.gz
-"
+skip_extraction="tlottie.tar.gz wallet-engine.tar.gz tinylid.tar.gz
+ tmath.tar.gz tmarkdown.tar.gz"
+# library package, there is nothing to test
+make_check=no
 
 do_extract() {
-    msg_normal "Extracting Rust dependency sources...\n"
-
-    mkdir -p "$builddir/tlottie" "$builddir/wallet-engine" \
-        "$builddir/tinylid" "$builddir/tmath" "$builddir/tmarkdown" \
-        "$builddir/vendor" "$wrksrc"
-
-    vsrcextract -C "$builddir/tlottie" tlottie.tar.gz
-    vsrcextract -C "$builddir/wallet-engine" wallet-engine.tar.gz
-    vsrcextract -C "$builddir/tinylid" tinylid.tar.gz
-    vsrcextract -C "$builddir/tmath" tmath.tar.gz
-    vsrcextract -C "$builddir/tmarkdown" tmarkdown.tar.gz
-
-    msg_normal "Extracting slim tinyasr source...\n"
-    tar -xzf "$FILESDIR/tinyasr-slim.tar.gz" -C "$builddir"
-
-    msg_normal "Extracting offline Cargo vendor archives...\n"
-    tar -xzf "$FILESDIR/cargo-vendor.tar.gz" -C "$builddir/vendor"
-
-    cp "$FILESDIR/Cargo.toml" "$wrksrc/Cargo.toml"
-    cp "$FILESDIR/Cargo.lock" "$wrksrc/Cargo.lock"
-    mkdir -p "$wrksrc/src"
-
-    printf '%s\n' \
-        'pub use ::tlottie;' \
-        'pub use ::wallet_engine;' \
-        'pub use ::tinyasr;' \
-        'pub use ::tinylid;' \
-        'pub use ::tmath_c;' \
-        'pub use ::tmarkdown_c;' \
-        > "$wrksrc/src/lib.rs"
+	mkdir -p "$wrksrc/src"
+	local d
+	for d in tlottie wallet-engine tinylid tmath tmarkdown; do
+		mkdir -p "$builddir/$d"
+		vsrcextract -C "$builddir/$d" "$d.tar.gz"
+	done
+	vtar -xzf "$FILESDIR/tinyasr-slim.tar.gz" -C "$builddir"
+	cp "$FILESDIR/Cargo.toml" "$FILESDIR/Cargo.lock" "$wrksrc/"
+	printf '%s\n' \
+		'pub use ::tlottie;' \
+		'pub use ::wallet_engine;' \
+		'pub use ::tinyasr;' \
+		'pub use ::tinylid;' \
+		'pub use ::tmath_c;' \
+		'pub use ::tmarkdown_c;' \
+		> "$wrksrc/src/lib.rs"
 }
 
 do_patch() {
-    msg_normal "Applying Telegram wallet-engine compatibility patch...\n"
-    cd "$builddir/wallet-engine"
-    git apply --verbose "$FILESDIR/0001-wallet-engine.patch"
+	cd "$builddir/wallet-engine"
+	patch -Np1 -i "$FILESDIR/0001-wallet-engine.patch"
 }
 
 do_build() {
-    msg_normal "Preparing offline Cargo configuration...\n"
+	cargo build --manifest-path "$wrksrc/Cargo.toml" \
+		--release --locked --target "$RUST_TARGET" \
+		--target-dir "$wrksrc/target"
 
-    mkdir -p "$wrksrc/cargo-home-main" "$wrksrc/cargo-home-bindgen"
-
-    cat > "$wrksrc/cargo-home-main/config.toml" <<EOF2
-[net]
-offline = true
-
-[resolver]
-incompatible-rust-versions = "fallback"
-
-[source.crates-io]
-replace-with = "vendored-sources"
-
-[source.vendored-sources]
-directory = "$builddir/vendor/main"
-EOF2
-
-    cat > "$wrksrc/cargo-home-bindgen/config.toml" <<EOF2
-[net]
-offline = true
-
-[resolver]
-incompatible-rust-versions = "fallback"
-
-[source.crates-io]
-replace-with = "vendored-sources"
-
-[source.vendored-sources]
-directory = "$builddir/vendor/bindgen"
-EOF2
-
-    msg_normal "Building tdesktop_rust for target: ${RUST_TARGET}\n"
-    export CARGO_HOME="$wrksrc/cargo-home-main"
-
-    cargo build \
-        --manifest-path "$wrksrc/Cargo.toml" \
-        --release --locked --offline \
-        --target "$RUST_TARGET" \
-        --target-dir "$wrksrc/target" || return 1
-
-    msg_normal "Building host UniFFI C++ bindgen...\n"
-    export CARGO_HOME="$wrksrc/cargo-home-bindgen"
-
-    cd "$builddir/wallet-engine/bindgen/cpp"
-
-    mkdir -p "$wrksrc/generated/wallet_engine"
-
-    cargo run \
-        --manifest-path bindgen/Cargo.toml \
-        --release --locked --offline \
-        --target-dir "$wrksrc/target-bindgen" \
-        -- \
-        --library \
-        --out-dir "$wrksrc/generated/wallet_engine" \
-        "$wrksrc/target/$RUST_TARGET/release/libtdesktop_rust.so"
+	# UniFFI C++ bindgen is a host tool, build it without --target
+	mkdir -p "$wrksrc/generated/wallet_engine"
+	cd "$builddir/wallet-engine/bindgen/cpp"
+	cargo run --manifest-path bindgen/Cargo.toml --release --locked \
+		--target-dir "$wrksrc/target-bindgen" -- \
+		--library --out-dir "$wrksrc/generated/wallet_engine" \
+		"$wrksrc/target/$RUST_TARGET/release/libtdesktop_rust.so"
 }
 
 do_install() {
-    msg_normal "Installing tdesktop_rust static library...\n"
+	vinstall "$wrksrc/target/$RUST_TARGET/release/libtdesktop_rust.a" 644 usr/lib
 
-    vinstall "$wrksrc/target/$RUST_TARGET/release/libtdesktop_rust.a" \
-        644 usr/lib
+	vmkdir usr/include/wallet_engine
+	cp -a "$wrksrc/generated/wallet_engine/." "$DESTDIR/usr/include/wallet_engine/"
 
-    msg_normal "Installing generated wallet-engine C++ bindings...\n"
-    vmkdir usr/include/wallet_engine
-    cp -av "$wrksrc/generated/wallet_engine/." \
-        "$DESTDIR/usr/include/wallet_engine/"
+	vinstall "$builddir/tlottie/include/tlottie.h" 644 usr/include/tlottie
+	vinstall "$builddir/tinyasr/include/tinyasr.h" 644 usr/include/tinyasr
+	vinstall "$builddir/tinylid/include/tinylid.h" 644 usr/include/tinylid
+	vinstall "$builddir/tmath/include/tmath.h" 644 usr/include/tmath
+	vinstall "$builddir/tmarkdown/include/tmarkdown.h" 644 usr/include/tmarkdown
 
-    msg_normal "Installing Rust C API headers...\n"
-    vinstall "$builddir/tlottie/include/tlottie.h" 644 usr/include/tlottie
-    vinstall "$builddir/tinyasr/include/tinyasr.h" 644 usr/include/tinyasr
-    vinstall "$builddir/tinylid/include/tinylid.h" 644 usr/include/tinylid
-    vinstall "$builddir/tmath/include/tmath.h" 644 usr/include/tmath
-    vinstall "$builddir/tmarkdown/include/tmarkdown.h" 644 usr/include/tmarkdown
+	vmkdir usr/include/tmath/replay
+	cp -a "$builddir/tmath/replay/." "$DESTDIR/usr/include/tmath/replay/"
 
-    msg_normal "Installing tmath replay headers...\n"
-    vmkdir usr/include/tmath
-    cp -av "$builddir/tmath/replay/." "$DESTDIR/usr/include/tmath/"
-
-    msg_normal "Installing license files...\n"
-    for f in "$builddir"/*/LICENSE*; do
-        [ -f "$f" ] && vlicense "$f"
-    done
+	local d f
+	for d in tlottie wallet-engine tinyasr tinylid tmath tmarkdown; do
+		for f in "$builddir/$d"/LICENSE*; do
+			[ -f "$f" ] && vlicense "$f" "LICENSE.$d"
+		done
+	done
 }
