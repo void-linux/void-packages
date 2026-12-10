@@ -1,0 +1,87 @@
+name: Build (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      base:
+        type: string
+        default: ''
+      all:
+        type: boolean
+        default: false
+      upload:
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/void-linux/void-${{ matrix.libc }}-full
+      options: --platform ${{ matrix.platform }} --privileged
+      volumes:
+        - /dev:/dev
+      env:
+        ARCH: ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64,       libc: glibc, platform: linux/amd64 }
+          - { arch: i686,         libc: glibc, platform: linux/386 }
+          - { arch: aarch64,      libc: glibc, platform: linux/amd64 }   # cross
+          - { arch: armv7l,       libc: glibc, platform: linux/amd64 }   # cross
+          - { arch: x86_64-musl,  libc: musl,  platform: linux/amd64 }
+          - { arch: armv6l-musl,  libc: musl,  platform: linux/amd64 }   # cross
+          - { arch: aarch64-musl, libc: musl,  platform: linux/amd64 }   # cross
+
+    steps:
+      - name: Prepare container
+        run: |
+          xbps-install -Syu xbps && xbps-install -yu && xbps-install -y sudo bash git
+          useradd -G xbuilder -M builder
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find templates to build
+        run: |
+          base='${{ inputs.base }}'
+          if [ '${{ inputs.all }}' = true ] || [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ]; then
+            ls srcpkgs > /tmp/all
+          else
+            git diff --name-only --diff-filter=AMR "$base" HEAD -- srcpkgs | cut -d/ -f2 | sort -u > /tmp/all
+          fi
+          # skip deleted templates and subpackage symlinks
+          : > /tmp/templates
+          while read -r p; do
+            [ -f "srcpkgs/$p/template" ] && [ ! -L "srcpkgs/$p" ] && echo "$p" >> /tmp/templates
+          done < /tmp/all
+          echo "Building:"; cat /tmp/templates
+
+      - name: Build
+        run: |
+          [ -s /tmp/templates ] || { echo "nothing to build"; exit 0; }
+          chown -R builder:builder .
+          sudo -Eu builder bash -ec '
+            ./xbps-src binary-bootstrap
+            while read -r p; do
+              # honours archs=, nocross, broken in the template
+              if ./xbps-src -a "$ARCH" show-avail "$p" </dev/null >/dev/null 2>&1; then
+                ./xbps-src -a "$ARCH" -j"$(nproc)" pkg "$p" </dev/null
+              else
+                echo "skip $p: not buildable for $ARCH"
+              fi
+            done < /tmp/templates
+          '
+
+      - name: Upload packages
+        if: inputs.upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: binpkgs-${{ matrix.arch }}
+          path: |
+            hostdir/binpkgs/*.xbps
+            hostdir/binpkgs/*/*.xbps
+          if-no-files-found: ignore
