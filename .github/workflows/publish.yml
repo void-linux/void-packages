@@ -1,0 +1,69 @@
+name: Publish
+
+on:
+  push:
+    branches: [sarmad]
+    paths:
+      - 'srcpkgs/**'
+  workflow_dispatch:   # manual run rebuilds ALL templates
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/_build.yml
+    with:
+      base: ${{ github.event.before }}
+      all: ${{ github.event_name == 'workflow_dispatch' }}
+      upload: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    container: ghcr.io/void-linux/void-glibc-full
+    env:
+      PREFIX: repo1
+      BUCKET: ${{ secrets.R2_BUCKET }}
+      EP: ${{ secrets.R2_ENDPOINT }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      XBPS_PRIVKEY: ${{ secrets.XBPS_PRIVKEY }}
+    steps:
+      - run: xbps-install -Syu xbps && xbps-install -yu && xbps-install -y aws-cli openssl
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binpkgs-*
+          path: artifacts
+
+      - name: Pull current repo
+        run: aws s3 sync "s3://$BUCKET/$PREFIX" repo --endpoint-url "$EP"
+
+      - name: Add, index, sign
+        run: |
+          mkdir -p repo
+          find artifacts -name '*.xbps' -exec cp {} repo/ \;
+          new=$(find artifacts -name '*.xbps' -exec basename {} \;)
+          [ -n "$new" ] || { echo "no new packages"; exit 0; }
+          printf '%s\n' "$XBPS_PRIVKEY" > key.pem
+          cd repo
+          xbps-rindex -a $new
+          xbps-rindex -r .          # drop superseded versions
+          xbps-rindex -c .          # drop stale index entries
+          xbps-rindex --sign --signedby "sarmad" --privkey ../key.pem .
+          xbps-rindex --sign-pkg --privkey ../key.pem $new
+          rm -f ../key.pem
+
+      - name: Push (packages, then repodata, then cleanup)
+        run: |
+          aws s3 sync repo "s3://$BUCKET/$PREFIX" --endpoint-url "$EP" --exclude '*repodata*'
+          aws s3 sync repo "s3://$BUCKET/$PREFIX" --endpoint-url "$EP" --exclude '*' --include '*repodata*' --cache-control 'no-cache'
+          aws s3 sync repo "s3://$BUCKET/$PREFIX" --endpoint-url "$EP" --exclude '*repodata*' --delete
