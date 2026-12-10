@@ -1,0 +1,43 @@
+name: Prune package
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Package name to remove from the repo (all versions/archs)'
+        required: true
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    container: ghcr.io/void-linux/void-glibc-full
+    env:
+      PREFIX: repo1
+      BUCKET: ${{ secrets.R2_BUCKET }}
+      EP: ${{ secrets.R2_ENDPOINT }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      XBPS_PRIVKEY: ${{ secrets.XBPS_PRIVKEY }}
+      PKG: ${{ inputs.package }}
+    steps:
+      - run: xbps-install -Syu xbps && xbps-install -yu && xbps-install -y aws-cli openssl
+      - run: aws s3 sync "s3://$BUCKET/$PREFIX" repo --endpoint-url "$EP"
+      - name: Remove and re-index
+        run: |
+          cd repo
+          find . -name "$PKG-[0-9]*" -print -delete
+          xbps-rindex -c .
+          printf '%s\n' "$XBPS_PRIVKEY" > ../key.pem
+          xbps-rindex --sign --signedby "sarmad" --privkey ../key.pem .
+          rm -f ../key.pem
+      - name: Push
+        run: |
+          aws s3 sync repo "s3://$BUCKET/$PREFIX" --endpoint-url "$EP" --exclude '*' --include '*repodata*' --cache-control 'no-cache'
+          aws s3 sync repo "s3://$BUCKET/$PREFIX" --endpoint-url "$EP" --exclude '*repodata*' --delete
