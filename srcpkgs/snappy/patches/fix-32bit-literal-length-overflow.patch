@@ -1,0 +1,65 @@
+From f28c4206f32d02a4b6fc571c5a7053cae39f38f8 Mon Sep 17 00:00:00 2001
+From: jdymitarai <o10040115@gmail.com>
+Date: Sun, 4 Oct 2026 10:01:09 +0900
+Subject: [PATCH] decompress: use uint64_t for literal_length to prevent 32-bit
+ overflow (fixes #266)
+
+In commit 7406111, size_t{1} was added to ExtractLowBytes(...) to prevent literal lengths of 2^32 from wrapping to 0. However, on 32-bit platforms (e.g., i386, armhf), sizeof(size_t) == 4, so 0xffffffff + size_t{1} still overflows to 0. This causes Snappy.LiteralLengthU32Overflow to fail on 32-bit systems because the poison literal is bypassed.
+
+Change literal_length to uint64_t and promote the addition with uint64_t{1} so that extended literal lengths are 64 bits across all architectures. Add static_cast<size_t> when passing length to TryFastAppend, Append, and pointer arithmetic to ensure clean compilation on 32-bit targets.
+---
+ snappy.cc | 21 +++++++++++++--------
+ 1 file changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/snappy.cc b/snappy.cc
+index add72f8..1298828 100644
+--- a/snappy.cc
++++ b/snappy.cc
+@@ -1691,10 +1691,11 @@ class SnappyDecompressor {
+       // pb              24%        76%
+       // bin             24%        76%
+       if (SNAPPY_PREDICT_FALSE((c & 0x3) == LITERAL)) {
+-        size_t literal_length = (c >> 2) + 1u;
+-        if (writer->TryFastAppend(ip, ip_limit_ - ip, literal_length, &op)) {
++        uint64_t literal_length = (c >> 2) + 1u;
++        if (writer->TryFastAppend(ip, ip_limit_ - ip,
++                                  static_cast<size_t>(literal_length), &op)) {
+           assert(literal_length < 61);
+-          ip += literal_length;
++          ip += static_cast<size_t>(literal_length);
+           // NOTE: There is no MAYBE_REFILL() here, as TryFastAppend()
+           // will not return true unless there's already at least five spare
+           // bytes in addition to the literal.
+@@ -1703,14 +1704,16 @@ class SnappyDecompressor {
+         }
+         if (SNAPPY_PREDICT_FALSE(literal_length >= 61)) {
+           // Long literal.
+-          const size_t literal_length_length = literal_length - 60;
++          const size_t literal_length_length =
++              static_cast<size_t>(literal_length - 60);
+           // NOTE: literal_length might be equal 2^32 (i.e. ExtractLowBytes
+           // returns 0xFFFFFFFF); this is implicitly invalid stream (since
+           // uncompressed length is capped with 0xFFFFFFFF); for performance we
+           // do not check for this case here.
+           literal_length =
+-              ExtractLowBytes(LittleEndian::Load32(ip), literal_length_length) +
+-              size_t{1};
++              static_cast<uint64_t>(ExtractLowBytes(LittleEndian::Load32(ip),
++                                                    literal_length_length)) +
++              uint64_t{1};
+           ip += literal_length_length;
+         }
+ 
+@@ -1727,8 +1730,10 @@ class SnappyDecompressor {
+           ip_limit_ = ip + avail;
+           ResetLimit(ip);
+         }
+-        if (!writer->Append(ip, literal_length, &op)) goto exit;
+-        ip += literal_length;
++        if (!writer->Append(ip, static_cast<size_t>(literal_length), &op)) {
++          goto exit;
++        }
++        ip += static_cast<size_t>(literal_length);
+         MAYBE_REFILL();
+       } else {
+         if (SNAPPY_PREDICT_FALSE((c & 3) == COPY_4_BYTE_OFFSET)) {
