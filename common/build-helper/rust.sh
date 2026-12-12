@@ -49,12 +49,15 @@ export GETTEXT_INCLUDE_DIR="${XBPS_CROSS_BASE}/usr/include"
 export LIBSSH2_SYS_USE_PKG_CONFIG=1
 
 # sodium-sys
-export SODIUM_LIB_DIR="${XBPS_CROSS_BASE}/usr/include"
-export SODIUM_INC_DIR="${XBPS_CROSS_BASE}/usr/lib"
-export SODIUM_SHARED=1
+export SODIUM_USE_PKG_CONFIG=1
 
 # openssl-sys
 export OPENSSL_NO_VENDOR=1
+if [ "$CROSS_BUILD" ]; then
+	_RUST_BUILD_ENV="${RUST_BUILD^^}"
+	_RUST_BUILD_ENV="${_RUST_BUILD_ENV//-/_}"
+	export ${_RUST_BUILD_ENV}_OPENSSL_DIR="/usr"
+fi
 
 # pcre2-sys, only necessary for musl targets
 export PCRE2_SYS_STATIC=0
