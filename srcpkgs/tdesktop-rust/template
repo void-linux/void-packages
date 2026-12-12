@@ -1,0 +1,95 @@
+# Template file for 'tdesktop-rust'
+pkgname=tdesktop-rust
+version=0.1.0
+revision=1
+build_style=cargo
+hostmakedepends="cargo rust"
+makedepends="openssl-devel"
+short_desc="Rust libraries required by Telegram Desktop"
+maintainer="Orphan <orphan@voidlinux.org>"
+license="Apache-2.0, MIT, GPL-3.0-or-later"
+homepage="https://github.com/i582/wallet-engine"
+distfiles="
+ https://codeload.github.com/dkaraush/tlottie/tar.gz/92df98dc209bc39b1e567ec74a8c86a0af5239de>tlottie.tar.gz
+ https://codeload.github.com/i582/wallet-engine/tar.gz/e59e0d89d7ee90c388bf36e3334c5b276f396697>wallet-engine.tar.gz
+ https://codeload.github.com/dkaraush/tinylid/tar.gz/dc720ee2289ff0cbf5959a888294be1b928ac072>tinylid.tar.gz
+ https://codeload.github.com/desktop-app/tmath/tar.gz/07d318749f99f6fb876d94191fb816595eb32eb3>tmath.tar.gz
+ https://codeload.github.com/desktop-app/tmarkdown/tar.gz/dd7cf4866be733acc1e22becc257143f4720c198>tmarkdown.tar.gz
+"
+checksum="
+ 7855c45912e59c51fbc530af5e849d6867e52e4d64a0117815add728e5cbee92
+ 45d22ed481dc4fab07390abfa811c095c424e11c745e87b9d0d27b40efa17da2
+ 3022b6d7f279ac760235d3b616d6c47359a6ebc1b87ee48837470991cd526520
+ 1d766ae406eb0499f0dabddd30ac89dbd5221dee849f5b5e99183f3a07bdb1fb
+ c4568ae93feb714d717d046918a002a077ff4a5eebb8d9471cdfbe8968bdbaeb
+"
+skip_extraction="tlottie.tar.gz wallet-engine.tar.gz tinylid.tar.gz
+ tmath.tar.gz tmarkdown.tar.gz"
+# library package, there is nothing to test
+make_check=no
+
+do_extract() {
+	mkdir -p "$wrksrc/src"
+	local d
+	for d in tlottie wallet-engine tinylid tmath tmarkdown; do
+		mkdir -p "$wrksrc/$d"
+		vsrcextract -C "$wrksrc/$d" "$d.tar.gz"
+	done
+	bsdtar -xf "$FILESDIR/tinyasr-slim.tar.gz" -C "$wrksrc"
+	cp "$FILESDIR/Cargo.toml" "$FILESDIR/Cargo.lock" "$wrksrc/"
+	printf '%s\n' \
+		'pub use ::tlottie;' \
+		'pub use ::wallet_engine;' \
+		'pub use ::tinyasr;' \
+		'pub use ::tinylid;' \
+		'pub use ::tmath_c;' \
+		'pub use ::tmarkdown_c;' \
+		> "$wrksrc/src/lib.rs"
+}
+
+do_patch() {
+	cd "$wrksrc/wallet-engine"
+	patch -Np1 -i "$FILESDIR/0001-wallet-engine.patch"
+}
+
+do_build() {
+	wrksrc="$XBPS_BUILDDIR/$pkgname-$version"
+	cargo build --manifest-path "$wrksrc/Cargo.toml" \
+		--release --locked --target "$RUST_TARGET" \
+		--target-dir "$wrksrc/target"
+
+	# UniFFI C++ bindgen is a host tool: build and run it for the host triple
+	mkdir -p "$wrksrc/generated/wallet_engine"
+	cd "$wrksrc/wallet-engine/bindgen/cpp"
+	env -u CARGO_BUILD_TARGET -u RUSTFLAGS cargo run \
+		--manifest-path bindgen/Cargo.toml \
+		--release --locked \
+		--target-dir "$wrksrc/target-bindgen" -- \
+		--library --out-dir "$wrksrc/generated/wallet_engine" \
+		"$wrksrc/target/$RUST_TARGET/release/libtdesktop_rust.so"
+}
+
+do_install() {
+	wrksrc="$XBPS_BUILDDIR/$pkgname-$version"
+	vinstall "$wrksrc/target/$RUST_TARGET/release/libtdesktop_rust.a" 644 usr/lib
+
+	vmkdir usr/include/wallet_engine
+	cp -a "$wrksrc/generated/wallet_engine/." "$DESTDIR/usr/include/wallet_engine/"
+
+	vinstall "$wrksrc/tlottie/include/tlottie.h" 644 usr/include/tlottie
+	vinstall "$wrksrc/tinyasr/include/tinyasr.h" 644 usr/include/tinyasr
+	vinstall "$wrksrc/tinylid/include/tinylid.h" 644 usr/include/tinylid
+	vinstall "$wrksrc/tmath/include/tmath.h" 644 usr/include/tmath
+	vinstall "$wrksrc/tmarkdown/include/tmarkdown.h" 644 usr/include/tmarkdown
+
+	# tmath's CMake expects tmath_replay.{cpp,h}, tmath_fonts.qrc and
+	# fonts/ directly in the include directory, not under replay/.
+	cp -a "$wrksrc/tmath/replay/." "$DESTDIR/usr/include/tmath/"
+
+	vlicense "$wrksrc/tlottie/LICENSE" LICENSE.tlottie
+	vlicense "$wrksrc/tinyasr/LICENSE" LICENSE.tinyasr
+	vlicense "$wrksrc/tmath/LICENSE" LICENSE.tmath
+	vlicense "$wrksrc/tmarkdown/LICENSE" LICENSE.tmarkdown
+	vlicense "$wrksrc/wallet-engine/LICENSE-APACHE" LICENSE-APACHE.wallet-engine
+	vlicense "$wrksrc/wallet-engine/LICENSE-MIT" LICENSE-MIT.wallet-engine
+}
