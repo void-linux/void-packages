@@ -68,8 +68,34 @@ hook() {
         generate_alt_cmd_provides
     )
 
-    if [ "${#_provides[@]}" -gt 0 ]; then
-        echo "   ${_provides[*]}"
-        echo "${_provides[*]}" > "${XBPS_STATEDIR}/${pkgname}-provides"
+    if [ "${#_provides[@]}" -eq 0 ]; then
+        return
     fi
+
+    echo "   ${_provides[*]}"
+
+    echo "${_provides[*]}" > "${XBPS_STATEDIR}/${pkgname}-provides"
+
+    if [ "$XBPS_TARGET_MACHINE" != "i686" ]; then
+        return
+    fi
+    if [ ! -d "${XBPS_DESTDIR}/${pkgname}-32bit-${version}" ]; then
+        return
+    fi
+
+    # rewrite the provides for the -32bit packages
+    mapfile -t _provides < <(
+        get_explicit_provides
+    )
+    if [ "${#_provides[@]}" -eq 0 ]; then
+        return
+    fi
+    local f _pkgn _pkgv
+    local -a _provides32
+    for f in "${_provides[@]}"; do
+        _pkgn="$($XBPS_UHELPER_CMD getpkgname $f)"
+        _pkgv="$($XBPS_UHELPER_CMD getpkgversion $f)"
+        _provides32+=("${_pkgn}-32bit-${_pkgv}")
+    done
+    echo "${_provides32[*]}" > "${XBPS_STATEDIR}/${pkgname}-32bit-provides"
 }

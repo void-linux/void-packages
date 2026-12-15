@@ -104,7 +104,7 @@ genpkg() {
 }
 
 hook() {
-	local arch= binpkg= repo= _pkgver= _desc= _pkgn= _pkgv= _provides= \
+	local arch= binpkg= repo= _pkgver= _desc= _pkgn= _pkgv= \
 		_replaces= _reverts= f= found_dbg_subpkg=
 
 	arch=$XBPS_TARGET_MACHINE
@@ -118,11 +118,6 @@ hook() {
 
 	genpkg ${repo} ${arch} "${short_desc}" ${pkgver} ${binpkg}
 
-	for f in ${provides}; do
-		_pkgn="$($XBPS_UHELPER_CMD getpkgname $f)"
-		_pkgv="$($XBPS_UHELPER_CMD getpkgversion $f)"
-		_provides+=" ${_pkgn}-32bit-${_pkgv}"
-	done
 	for f in ${replaces}; do
 		_pkgn="$($XBPS_UHELPER_CMD getpkgdepname $f)"
 		_pkgv="$($XBPS_UHELPER_CMD getpkgdepversion $f)"
@@ -162,7 +157,6 @@ hook() {
 		_desc="${short_desc} (32bit)"
 		binpkg=${_pkgver}.x86_64.xbps
 		PKGDESTDIR="${XBPS_DESTDIR}/${pkgname}-32bit-${version}"
-		[ -n "${_provides}" ] && export provides="${_provides}"
 		[ -n "${_replaces}" ] && export replaces="${_replaces}"
 		genpkg ${repo} x86_64 "${_desc}" ${_pkgver} ${binpkg} -32bit
 	fi
