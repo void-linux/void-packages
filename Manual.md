@@ -1752,7 +1752,7 @@ download them. Once extracted and patched, the path to the patched version
 can be added to `packages` in `cabal.project` or `stack.yaml`.
 Stack will find them automatically if no `stack.yaml` file exists by scanning
 the directory. The build tool will then use the patched version of the
-depencency instead of downloading it from hackage.
+dependency instead of downloading it from hackage.
 
 <a id="pkgs_font"></a>
 #### Font packages
