@@ -1,0 +1,112 @@
+See: https://github.com/sagemath/cypari2/pull/251
+
+
+From 8124ac2661629e9146a0895d9081e23d82f82e0a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Gonzalo=20Tornar=C3=ADa?= <tornaria@cmat.edu.uy>
+Date: Fri, 18 Dec 2026 20:00:59 -0300
+Subject: [PATCH] Recover the GP evaluator after a longjmp
+
+With nbthreads=1, an interrupt inside a PARI parallel worker leaves the
+GP evaluator flagged as running in the worker.  The next GP string that
+reads a global variable then fails with "mt: please use export(x)", or
+segfaults.  cysignals jumps back to sig_on() without calling pari_err(),
+so PARI's own recovery never runs.  Recover the evaluator in
+custom_signal_unblock(), to match what PARI does after an error.
+
+Restore block_sigint before sig_on_count in callback_signal_pop, so a
+signal cannot longjmp out of it and invalidate enclosing_callback, which
+the recovery needs.  The race is very unlikely to trigger but it seems
+better to be safe.
+---
+ cypari2/callback_signals.pxi | 32 +++++++++++++++++++++++++++++++-
+ cypari2/closure.pxd          |  1 +
+ cypari2/custom_block.pyx     |  5 ++++-
+ 3 files changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/cypari2/callback_signals.pxi b/cypari2/callback_signals.pxi
+index 29a53a5a..a2654453 100644
+--- a/cypari2/callback_signals.pxi
++++ b/cypari2/callback_signals.pxi
+@@ -50,14 +50,38 @@ cdef extern from *:
+         if (frame == NULL)
+             return;
+         memcpy(state->env, frame->env, sizeof(frame->env));
+-        state->sig_on_count = frame->sig_on_count;
+         state->block_sigint = frame->block_sigint;
++        state->sig_on_count = frame->sig_on_count;
+         state->s = frame->message;
+         free(frame);
+     }
++
++    /* Recover from a long jump back to sig_on() as from a PARI error: on an
++     * interrupt, cysignals jumps without calling pari_err().  rec is the
++     * context saved on entry to the innermost Python callback, or NULL. */
++    static void
++    cypari2_recover(struct gp_context *rec)
++    {
++        struct pari_evalstate state;
++        if (!rec)
++        { /* as err_recover() */
++            evalstate_reset();
++            killallfiles();
++            iferr_env = NULL;
++            return;
++        }
++        /* after a PARI error, err_recover() already reset the evaluator */
++        if (evalstate_get_trace() < rec->eval.trace) return;
++        /* as iferrpari(), but leave avma to reset_avma() */
++        state = rec->eval; state.avma = avma;
++        evalstate_restore(&state);
++        parsestate_restore(&rec->parse);
++        iferr_env = NULL; /* as set by call_python_with_context() */
++    }
+     """
+     void *cypari2_callback_signal_push(void *state) noexcept
+     void cypari2_callback_signal_pop(void *state, void *saved) noexcept
++    void cypari2_recover(gp_context *rec) noexcept
+ 
+ 
+ cdef void *callback_signal_push() except NULL:
+@@ -71,3 +95,9 @@ cdef void *callback_signal_push() except NULL:
+ cdef void callback_signal_pop(void *saved) noexcept:
+     """Restore the PARI caller's cysignals jump target."""
+     cypari2_callback_signal_pop(<void *>&cysigs, saved)
++
++cdef void recover_evaluator() noexcept:
++    """
++    Recover the GP evaluator after a long jump back to ``sig_on()``.
++    """
++    cypari2_recover(enclosing_callback)
+diff --git a/cypari2/closure.pxd b/cypari2/closure.pxd
+index 922eb60f..7529b4cd 100644
+--- a/cypari2/closure.pxd
++++ b/cypari2/closure.pxd
+@@ -2,3 +2,4 @@ from .gen cimport Gen
+ cpdef Gen objtoclosure(f)
+ cdef int _pari_init_closure() except -1
+ cdef void note_callback_pari_error()
++cdef void recover_evaluator() noexcept
+diff --git a/cypari2/custom_block.pyx b/cypari2/custom_block.pyx
+index ad16c8a8..ae72519d 100644
+--- a/cypari2/custom_block.pyx
++++ b/cypari2/custom_block.pyx
+@@ -7,6 +7,7 @@
+ 
+ from cysignals.signals cimport add_custom_signals
+ from .stack cimport reset_avma
++from .closure cimport recover_evaluator
+ 
+ cdef extern from "pari/pari.h":
+     int     PARI_SIGINT_block, PARI_SIGINT_pending
+@@ -16,8 +17,10 @@ cdef int custom_signal_is_blocked() noexcept:
+ 
+ cdef void custom_signal_unblock() noexcept:
+     global PARI_SIGINT_block
+-    PARI_SIGINT_block = 0
++    PARI_SIGINT_block = 1
++    recover_evaluator()
+     reset_avma()
++    PARI_SIGINT_block = 0
+ 
+ cdef void custom_set_pending_signal(int sig) noexcept:
+     global PARI_SIGINT_pending
