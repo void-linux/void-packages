@@ -153,7 +153,7 @@ update_check() {
                 pkgurlname="$(printf %s "$url" | cut -d/ -f4,5)"
                 url="https://github.com/$pkgurlname/info/refs?service=git-upload-pack"
                 rx='refs/tags/(\Q'"$pkgname"'\E)?[-_v]?\K[\d.]+($|(?=^))';;
-            *//gitlab.*|*code.videolan.org*)
+            *//gitlab.*|*code.videolan.org*|*//salsa.debian.org*)
                 case "$url" in
                     */-/*) pkgurlname="$(printf %s "$url" | sed -e 's%/-/.*%%g; s%/$%%')";;
                     *) pkgurlname="$(printf %s "$url" | cut -d / -f 1-5)";;
