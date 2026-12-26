@@ -1,0 +1,89 @@
+Python code cannot be called between sig_on() / sig_off()
+
+--- a/src/sage/rings/integer.pyx
++++ b/src/sage/rings/integer.pyx
+@@ -251,6 +251,7 @@ cdef _digits_naive(mpz_t v, l, int offset, Integer base, digits):
+     # we aim to avoid sage Integer creation if possible
+     if digits is None:
+         while mpz_cmp_si(mpz_value,0):
++            sig_check()
+             z = PY_NEW(Integer)
+             mpz_tdiv_qr(mpz_value, z.value, mpz_value, base.value)
+             l[offset] = z
+@@ -258,6 +259,7 @@ cdef _digits_naive(mpz_t v, l, int offset, Integer base, digits):
+     else:
+         mpz_init(mpz_res)
+         while mpz_cmp_si(mpz_value,0):
++            sig_check()
+             mpz_tdiv_qr(mpz_value, mpz_res, mpz_value, base.value)
+             l[offset] = digits[mpz_get_si(mpz_res)]
+             offset += 1
+@@ -303,7 +305,11 @@ cdef _digits_internal(mpz_t v, l, int offset, int power_index, power_list, digit
+         mpz_init(mpz_quot)
+         mpz_init(mpz_res)
+         temp = power_list[power_index]
++        # If this is interrupted, mpz_quot and mpz_res are leaked.
++        # This is safer than clearing them (see move_integer_from_mpz)
++        sig_on()
+         mpz_tdiv_qr(mpz_quot, mpz_res, v, temp.value)
++        sig_off()
+         if mpz_sgn(mpz_res) != 0:
+             _digits_internal(mpz_res,l,offset,power_index-1,power_list,digits)
+         if mpz_sgn(mpz_quot) != 0:
+@@ -1552,6 +1558,26 @@ cdef class Integer(sage.structure.element.EuclideanDomainElement):
+             sage: n.digits(base=10)[-1]  # slightly faster than str
+             1
+ 
++        Python code that runs while the digits are set up, such as the
++        ``__getitem__`` of a custom ``digits`` object, runs outside
++        ``sig_on()``::
++
++            sage: # needs sage.libs.pari
++            sage: class Digits:
++            ....:     def __getitem__(self, i):
++            ....:         x = pari(2)^1000
++            ....:         del x
++            ....:         return str(i)
++            sage: (3^1000).digits(10, Digits())[-1]
++            '1'
++
++        An exception does not leave ``sig_on()`` unbalanced::
++
++            sage: (3^1000).digits(10, [0, 1])
++            Traceback (most recent call last):
++            ...
++            IndexError: list index out of range
++
+         AUTHORS:
+ 
+         - Joel B. Mohler (2008-03-02):  significantly rewrote this entire function
+@@ -1575,7 +1601,6 @@ cdef class Integer(sage.structure.element.EuclideanDomainElement):
+         if mpz_sgn(self.value) < 0:
+             self_abs = -self
+ 
+-        cdef bint do_sig_on
+         if mpz_sgn(self.value) == 0:
+             l = [zero if digits is None else digits[0]]*padto
+         elif mpz_cmp_si(_base.value,2) == 0:
+@@ -1596,11 +1621,6 @@ cdef class Integer(sage.structure.element.EuclideanDomainElement):
+                 if mpz_tstbit(self_abs.value,i):
+                     l[i] = o
+         else:
+-            s = mpz_sizeinbase(self.value, 2)
+-            do_sig_on = (s > 256)
+-            if do_sig_on:
+-                sig_on()
+-
+             # We use a divide and conquer approach (suggested by the prior
+             # author, malb?, of the digits method) here: for base b, compute
+             # b^2, b^4, b^8, ... (repeated squaring) until you get larger
+@@ -1655,9 +1675,6 @@ cdef class Integer(sage.structure.element.EuclideanDomainElement):
+                 # assigning zero.
+                 _digits_internal(self.value,l,0,i-1,power_list,digits)
+ 
+-            if do_sig_on:
+-                sig_off()
+-
+         # padding should be taken care of with-in the function
+         # all we need to do is return
+         return l
