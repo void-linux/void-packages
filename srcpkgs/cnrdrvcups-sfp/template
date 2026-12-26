@@ -1,0 +1,144 @@
+# Template file for 'cnrdrvcups-sfp'
+pkgname=cnrdrvcups-sfp
+version=5.10
+revision=1
+archs="i686 x86_64 aarch64"
+build_wrksrc=Sources
+build_style=gnu-configure
+hostmakedepends="automake glib-devel libtool pkg-config gettext"
+makedepends="gtk+3-devel atk-devel gdk-pixbuf-devel cups-devel jbigkit-devel
+ libjpeg-turbo-devel"
+depends="cups libcupsfilters jbigkit-libs libjpeg-turbo ghostscript"
+short_desc="Canon UFRIILT Printer Driver LBP6030"
+maintainer="Đoàn Trần Công Danh <congdanhqx@gmail.com>"
+license="GPL-3.0-or-later"
+homepage="https://global.canon"
+distfiles="https://gdlp01.c-wss.com/gds/0/0100005950/11/linux-UFRIILT-drv-v${version//./}-m17n.tar.gz"
+checksum=199ff0dd12c75d5f521c27c25d729e260d25f8fcaa98c1aa7ae11a9d989d6976
+make_dirs="
+ /var/cache/Canon 0750 cups lp
+ /var/cache/Canon/CUPS_SFPR 0750 cups lp"
+
+post_extract() {
+	vextract --no-strip-components -C Sources \
+		Sources/cnrdrvcups-sfp-${version}-1.00.tar.xz
+}
+
+do_patch() {
+	patch --directory=cnrdrvcups-sfp-${version} -Np1 -i $FILESDIR/int-char.patch
+}
+
+_cmndir=cnrdrvcups-common-${version}
+_drvdir=cnrdrvcups-sfp-${version}
+
+_cmnlist="backend buftool cngplp cnjbig rasterfilter"
+_drvlist="cngplp cpca ppd StatusMonitor"
+
+case "$XBPS_TARGET_MACHINE" in
+	arch64*) CFLAGS="-fsigned-char" ;;
+esac
+
+_machine=${XBPS_TARGET_MACHINE%-musl}
+run_configure() {
+	local dir="$1"
+	shift
+	pushd "$dir"
+	autoreconf -fi
+	libtoolize -i
+	./configure MACHINETYPE=$_machine \
+		--prefix=/usr --libdir=/usr/lib --enable-progpath=/usr/bin \
+		"$@"
+	popd
+}
+
+# See spec files
+do_configure() {
+	export LIBS="-lgtk-3 -lgdk-3 -lgio-2.0 -lglib-2.0 -lgmodule-2.0 -lgobject-2.0 -latk-1.0 -lgdk_pixbuf-2.0 -lcups"
+	pushd $_cmndir
+	(cd cngplp && glib-gettextize -f)
+	# (cd backend && autoreconf -fi)
+	run_configure backend
+	run_configure buftool
+	run_configure cngplp COMMON_SUFFIX=2l
+	run_configure rasterfilter
+	run_configure cnjbig
+	popd
+
+	pushd $_drvdir
+	(cd cngplp && glib-gettextize -f)
+	(cd StatusMonitor && glib-gettextize -f)
+	run_configure ppd
+	run_configure cngplp
+	run_configure cngplp/files
+	run_configure StatusMonitor CFLAGS="$CFLAGS -fcommon"
+	run_configure cpca
+	popd
+}
+
+do_build() {
+	make -C $_cmndir/buftool ${makejobs}
+	cp $_cmndir/buftool/libbuftool.a lib/
+	cp $_cmndir/buftool/buftool.h include
+	cp $_cmndir/buftool/buflist.h include
+	make -C $_cmndir ${makejobs}
+	make -C $_drvdir ${makejobs}
+}
+
+case "$XBPS_TARGET_MACHINE" in
+	x86_64*) _libs=libs64/intel ;;
+	aarch64*) _libs=libs64/arm ;;
+	i686) _libs=libs32/intel ;;
+esac
+linstall() {
+	local fname file target soname
+	fname="$1"
+	target=$2
+	file="lib/$_libs/$fname"
+	soname=$($OBJDUMP -p "$file" | awk '/SONAME/{print $2}')
+	vinstall "$file" 0644 "$target"
+	if [ "$fname" != "$soname" ]; then
+		ln -s $fname "$DESTDIR/$target/$soname"
+	fi
+}
+
+do_install() {
+	local file
+	vmkdir usr/share/caepcm/sfp
+	vmkdir usr/lib/Canon/CUPS_SFPR/Utilities
+	vmkdir usr/share/ncapfilterr
+	# common
+	make -C $_cmndir install DESTDIR=${DESTDIR} COMMON_SUFFIX=2
+	linstall libcaepcmsfp.so.1.0 usr/lib
+	linstall libColorGearCsfp.so.2.0.0 usr/lib
+	vcopy lib/data/sfp/*.ICC usr/share/caepcm/sfp/
+	linstall libcanon_slimsfp.so.1.0.0 usr/lib
+
+	# driver
+	make -C $_drvdir install DESTDIR=$DESTDIR
+	for file in libcanonncapr libncapfilterr; do
+		linstall $file.so.1.0.0 usr/lib
+	done
+	for file in libccpd_utilr libcomm_stdoutr libcomm_usbmlportr \
+		libcomm_usbsockr libcomm_websrvr libcomm_ncapcaior \
+		libcaio_usb_cdcr; do
+		linstall $file.so.1.0.0 usr/lib/Canon/CUPS_SFPR/Bidi
+	done
+	for file in libCUPS_Communicatorr libCommIsolationr libcanon_commonr \
+		libinfor libinfo_analyzer; do
+		linstall $file.so.1.0.0 usr/lib/Canon/CUPS_SFPR/Libs
+	done
+
+	vcopy $_drvdir/StatusMonitor/Message \
+		usr/lib/Canon/CUPS_SFPR/Utilities/
+	vbin lib/$_libs/cnpkmodulencapr
+	vinstall lib/$_libs/commandfilefilterr 0755 usr/lib/Canon/CUPS_SFPR/Bins
+	vinstall lib/$_libs/pksmncapr 4755 usr/lib/Canon/CUPS_SFPR/Utilities
+	vbin lib/$_libs/cnrsdrvsfp
+	vcopy lib/data/sfp/CnLB* usr/share/caepcm/sfp/
+	vcopy lib/$_libs/ThLB* usr/share/ncapfilterr
+	vinstall $_drvdir/rules/80-usb-ncapstatusui2l.rules \
+		0644 usr/lib/udev/rules.d/
+	vinstall $_drvdir/rules/canon-sfp-printerr.usb-quirks \
+		0644 usr/share/cups/usb
+	linstall libcnncapcmr.so.1.0 usr/lib
+}
