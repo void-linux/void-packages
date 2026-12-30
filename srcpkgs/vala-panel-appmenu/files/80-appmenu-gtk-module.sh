@@ -1,5 +1,5 @@
 #!/bin/sh
-# Loads appmenu-gtk-module via GTK_MODULES at X session start, so GTK2/3
+# Loads appmenu-gtk-module via GTK_MODULES at session start, so GTK2/3
 # apps export their menu over DBusMenu instead of rendering it in-window.
 if [ -n "$GTK_MODULES" ]; then
 	GTK_MODULES="${GTK_MODULES}:appmenu-gtk-module"
