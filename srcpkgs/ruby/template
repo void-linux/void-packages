@@ -1,9 +1,9 @@
 # Template file for 'ruby'
-_ruby_abiver=3.4.0
+_ruby_abiver=4.1.0
 
 pkgname=ruby
-version=3.4.13
-revision=2
+version=4.1.0
+revision=1
 build_style=gnu-configure
 configure_args="--enable-shared --disable-rpath --enable-pie
  PKG_CONFIG=/usr/bin/pkg-config"
@@ -11,12 +11,13 @@ make_build_args="all capi"
 hostmakedepends="bison cargo groff pkg-config"
 makedepends="gdbm-devel libffi-devel libyaml-devel openssl-devel pango-devel
  readline-devel zlib-devel"
+checkdepends="git iana-etc procps-ng"
 short_desc="Ruby programming language"
 homepage="https://www.ruby-lang.org/en/"
 maintainer="Leah Neukirchen <leah@vuxu.org>"
 license="Ruby, BSD-2-Clause"
 distfiles="https://cache.ruby-lang.org/pub/ruby/${version%.*}/${pkgname}-${version}.tar.xz"
-checksum=6474dff9c02ea685fc44877a4807a27366bf109b176dad182108bb8c96d09589
+checksum=8376efd7f7bc01d7ab3af91da06f84eac2116092a06f1d01123eef4c0aba0236
 
 if [ "$XBPS_TARGET_LIBC" = "glibc" ]; then
 	makedepends+=" libxcrypt-devel"
@@ -48,7 +49,7 @@ case "$XBPS_TARGET_MACHINE" in
 esac
 
 if [ "$CROSS_BUILD" ]; then
-	hostmakedepends+=" ruby"
+	hostmakedepends+=" ruby-devel"
 fi
 
 post_patch() {
@@ -66,6 +67,32 @@ pre_configure() {
 			export CFLAGS+=" -Os"
 			;;
 	esac
+}
+
+do_check() {
+	local _tests="-x fileutils"
+
+	# xbps-src user namespace returns EINVAL on unmapped uid/gid operations
+	cat <<-EOF > test/.excludes/TestProcess.rb
+	exclude(:test_execopts_uid, "unmapped uid in xbps-src user namespace")
+	exclude(:test_execopts_gid, "unmapped gid in xbps-src user namespace")
+	EOF
+	cat <<-EOF > test/.excludes/TestPathname.rb
+	exclude(:test_chown, "unmapped uid/gid in xbps-src user namespace")
+	exclude(:test_lchown, "unmapped uid/gid in xbps-src user namespace")
+	EOF
+	cat <<-EOF > test/.excludes/TestFileExhaustive.rb
+	exclude(:test_test, "/dev/loop0 ownership in xbps-src user namespace")
+	EOF
+
+	if [ "$XBPS_TARGET_LIBC" != "glibc" ]; then
+		# rubygems-avoid-platform-specific-gems.patch alters Gem.platforms
+		_tests+=" -x rubygems"
+	fi
+
+	make ${makejobs} test
+	make ${makejobs} test-tool
+	make ${makejobs} test-all TESTS="${_tests}"
 }
 
 post_install() {
@@ -101,6 +128,7 @@ ruby-devel_package() {
 	pkg_install() {
 		vmove usr/include
 		vmove usr/lib/ruby/${_ruby_abiver}/mkmf.rb
+		vmove usr/lib/ruby/${_ruby_abiver}/mkmf
 		vmove usr/lib/pkgconfig
 	}
 }
@@ -113,6 +141,5 @@ ruby-ri_package() {
 		if [ -d "${DESTDIR}/usr/share/ri" ]; then
 			vmove usr/share/ri
 		fi
-		vmove "usr/share/man/man1/ri*"
 	}
 }
