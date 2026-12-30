@@ -27,7 +27,7 @@ See [Contributing](./CONTRIBUTING.md) for a general overview of how to contribut
 - [Cross compiling packages for a target architecture](#cross-compiling)
 - [Using xbps-src in a foreign Linux distribution](#foreign)
 - [Remaking the masterdir](#remaking-masterdir)
-- [Keeping your masterdir uptodate](#updating-masterdir)
+- [Keeping your masterdir up-to-date](#updating-masterdir)
 - [Building 32bit packages on x86_64](#building-32bit)
 - [Building packages natively for the musl C library](#building-for-musl)
 - [Building void base-system from scratch](#building-base-system)
@@ -472,7 +472,7 @@ If for some reason you must update xbps-src and the `bootstrap-update` target is
     $ ./xbps-src binary-bootstrap
 
 <a name="updating-masterdir"></a>
-### Keeping your masterdir uptodate
+### Keeping your masterdir up-to-date
 
 Sometimes the bootstrap packages must be updated to the latest available version in repositories, this is accomplished with the `bootstrap-update` target:
 
