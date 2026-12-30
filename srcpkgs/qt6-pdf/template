@@ -1,10 +1,8 @@
 # Template file for 'qt6-pdf'
 pkgname=qt6-pdf
-version=6.140.0
+version=6.140.1
 revision=1
 build_style=cmake
-build_wrksrc="qtwebengine-everywhere-src-${version}"
-patch_args="-Np1 --directory=$build_wrksrc"
 configure_args="-DQT_FEATURE_qtpdf_build=ON
  -DQT_FEATURE_qtpdf_widgets_build=ON
  -DQT_FEATURE_qtpdf_quick_build=ON
@@ -12,11 +10,11 @@ configure_args="-DQT_FEATURE_qtpdf_build=ON
  -DQT_BUILD_EXAMPLES=ON -DQT_SHOW_EXTRA_IDE_SOURCES=OFF"
 hostmakedepends="qt6-base-devel perl pkg-config nodejs python3-html5lib
  qt6-declarative-host-tools gperf bison flex nss-devel protobuf libwebp-devel
- libevent-devel qt6-tools"
+ libevent-devel qt6-tools harfbuzz-devel libjpeg-turbo-devel"
 makedepends="qt6-base-private-devel qt6-declarative-private-devel
  qt6-svg-devel zlib-devel sqlite-devel libopenjpeg2-devel libglib-devel
  eudev-libudev-devel openh264-devel libXrandr-devel
- pciutils-devel opus-devel libxslt-devel libxml2-devel ffmpeg6-devel
+ pciutils-devel opus-devel libxslt-devel libxml2-devel
  lcms2-devel libwebp-devel snappy-devel libevent-devel
  libvpx-devel minizip-devel tiff-devel libpng-devel harfbuzz-devel
  freetype-devel libjpeg-turbo-devel nss-devel libxshmfence-devel"
@@ -25,10 +23,8 @@ short_desc="Cross-platform application and UI framework - Pdf"
 maintainer="John <me@johnnynator.dev>"
 license="GPL-3.0-only, GPL-2.0-only, LGPL-3.0-only, BSD-3-Clause"
 homepage="https://www.qt.io"
-distfiles="https://download.qt.io/official_releases/qtwebengine/${version%.*}/${version}/src/qtwebengine-everywhere-src-${version}.tar.xz
- https://download.qt.io/official_releases/qtwebengine/6.140/CVE-2026-124750-qtwebengine-chromium-140based.zip"
-checksum="82352854a1d01dfe6abeefaf023554e4722c1d7df48ba3ce0078f6c0a9c7e1a3
- 78e0d87cec19a753b880931342026a8c304d22600de863f6721b9ae66bbf2bf4"
+distfiles="https://download.qt.io/official_releases/qtwebengine/${version%.*}/${version}/src/qtwebengine-everywhere-src-${version}.tar.xz"
+checksum="41178e50c07c5c2d33e6852b7eca50a45124a492872fc0cad6ad056cb4e6f9d3"
 
 if [ "$XBPS_LIBC" = "musl" ]; then
 	hostmakedepends+=" musl-legacy-compat"
@@ -69,7 +65,7 @@ if [ "$_have_webengine" = yes ]; then
 	 -DQT_FEATURE_qtwebengine_core_build=ON
 	 -DQT_FEATURE_qtwebengine_widgets_build=ON
 	 -DQT_FEATURE_qtwebengine_quick_build=ON
-	 -DQT_FEATURE_webengine_system_ffmpeg=ON
+	 -DQT_FEATURE_webengine_system_ffmpeg=OFF
 	 -DQT_FEATURE_webengine_system_icu=OFF
 	 -DQT_FEATURE_webengine_webrtc_pipewire=ON
 	 -DQT_FEATURE_webengine_embedded_build=OFF
@@ -87,6 +83,21 @@ else
 fi
 # LDFLAGS=" -Wl,--no-keep-memory"
 
+_bootstrap_gn() {
+	# Bootstrap gn (generate ninja)
+	msg_normal "Bootstrapping 'gn'\n"
+	cd ${wrksrc}/src/3rdparty/gn
+	CFLAGS="$CFLAGS_host -D_LARGEFILE64_SOURCE" CXXFLAGS="$CXXFLAGS_host -D_LARGEFILE64_SOURCE" LDFLAGS="$LDFLAGS_host" \
+	PKGCONFIG=/usr/bin/pkgconfig PKG_CONFIG_PATH="/usr/lib/pkgconfig:/usr/share/pkgconfig" \
+		python3 build/gen.py --no-last-commit-position --out-path \
+			${wrksrc}/src/3rdparty/gn/out/Release --cc "${CC_host:-$CC}" \
+			--cxx "${CXX_host:-$CXX}" --ld "${CXX_host:-$CXX}" --ar "${AR_host:-$AR}" \
+			--qt-version "${version}.qtwebengine.qt.io"
+	ninja -C out/Release gn
+	install -Dm755 out/Release/gn -t "${wrksrc}/build/install/bin/"
+	cd ${wrksrc}
+}
+
 # Provide a wrapper to run ./xbps-src -j 1 build later
 _wrap_ninja() {
 	cat <<-'_EOF' >"$XBPS_WRAPPERDIR"/ninja
@@ -95,15 +106,6 @@ _wrap_ninja() {
 	exec /usr/bin/ninja $NINJAFLAGS "$@"
 	_EOF
 	chmod +x "$XBPS_WRAPPERDIR"/ninja
-}
-
-pre_patch() {
-	return
-	for p in 00001 00002 00003; do
-		patch -Np1 \
-		 --directory="${wrksrc}/${build_wrksrc}/src/3rdparty/" \
-			< "${wrksrc}/CVE-2026-124750-qtwebengine-chromium-140based-${p}.diff"
-	done
 }
 
 pre_configure() {
@@ -115,7 +117,7 @@ pre_configure() {
 	ln -s ${py3_sitelib}/six.py src/3rdparty/chromium/third_party/catapult/third_party/six/six.py
 	ln -s ${py3_sitelib}/six.py src/3rdparty/chromium/third_party/wpt_tools/wpt/tools/third_party/six/six.py
 
-	#_bootstrap_gn
+	_bootstrap_gn
 	# _unbundle_libs
 	_wrap_ninja
 	export PKG_CONFIG_HOST=${PKG_CONFIG_FOR_BUILD}
@@ -127,8 +129,8 @@ pre_build() {
 
 do_check() {
 	export QTWEBENGINEPROCESS_PATH="${wrksrc}/${build_wrksrc}/build/lib${XBPS_TARGET_WORDSIZE}/qt6/libexec/QtWebEngineProcess"
-	export QTWEBENGINE_LOCALES_PATH="${wrksrc}/${build_wrksrc}/build/src/core/None/${XBPS_TARGET_MACHINE}/qtwebengine_locales"
-	export QTWEBENGINE_RESOURCES_PATH="${wrksrc}/${build_wrksrc}/build/src/core/None/${XBPS_TARGET_MACHINE}"
+	export QTWEBENGINE_LOCALES_PATH="${wrksrc}/${build_wrksrc}/build/src/core/None/${XBPS_TARGET_MACHINE%-musl}/qtwebengine_locales"
+	export QTWEBENGINE_RESOURCES_PATH="${wrksrc}/${build_wrksrc}/build/src/core/None/${XBPS_TARGET_MACHINE%-musl}"
 	export QML2_IMPORT_PATH="${wrksrc}${build_wrksrc}/build/lib${XBPS_TARGET_WORDSIZE}/qt6/qml"
 	cd build
 	exclude=("module_includes" "tst_qpdfdocument")
@@ -171,8 +173,9 @@ do_check() {
 
 post_install() {
 	local _file
-	rm -rf "${DESTDIR}/usr/tests"
-	rm -f "${DESTDIR}/usr/lib/qt6/bin/testbrowser"
+	rm -vrf "${DESTDIR}/usr/tests"
+	rm -vf "${DESTDIR}/usr/lib/qt6/bin/testbrowser"
+	rm -vf "${DESTDIR}/usr/lib/qt6/libexec/gn"
 	find "${DESTDIR}"/usr/lib/qt6/examples \
 		-path '*/lib/qt6/**/lib/qt6/*' -type f |
 	while read _file; do
@@ -210,8 +213,8 @@ qt6-pdf-examples_package() {
 qt6-webengine_package() {
 	# Historically, qt6-webengine includes pdf supports
 	depends="qt6-pdf>=${version}_${revision}
-	 qt6-plugin-tls-openssl>=${version}_1
-	 qt6-plugin-tls-qcertonly>=${version}_1"
+	 qt6-plugin-tls-openssl>=6.12.1_1
+	 qt6-plugin-tls-qcertonly>=6.12.1_1"
 	short_desc="${short_desc/Pdf/WebEngine}"
 	pkg_install() {
 		vmove "usr/lib/libQt6WebEngine*.so.*"
@@ -228,9 +231,9 @@ qt6-webengine_package() {
 qt6-webengine-devel_package() {
 	depends="qt6-webengine>=${version}_${revision}
 	 qt6-pdf-devel>=${version}_${revision}
-	 qt6-webchannel-devel>=${version}_1
-	 qt6-declarative-devel>=${version}_1
-	 qt6-location-devel>=${version}_1"
+	 qt6-webchannel-devel>=6.12.1_1
+	 qt6-declarative-devel>=6.12.1_1
+	 qt6-location-devel>=6.12.1_1"
 	short_desc="${short_desc/Pdf/WebEngine - development files}"
 	pkg_install() {
 		vmove "usr/include/qt6/QtWebEngine*"
