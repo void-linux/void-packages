@@ -1,23 +1,27 @@
 # Template file for 'Signal-Desktop'
 pkgname=Signal-Desktop
-version=8.39.1
+version=8.39.3
 revision=1
 # *-musl could potentially work based on the Alpine port:
 # https://git.alpinelinux.org/aports/tree/testing/signal-desktop
 archs="x86_64 aarch64"
-hostmakedepends="pnpm electron-tasje python3 pulseaudio-devel"
+hostmakedepends="pnpm electron-tasje python3 libpulseaudio"
 depends="cairo gtk+3 libvips libnotify pango desktop-file-utils hicolor-icon-theme"
-checkdepends="glib nss libgbm alsa-lib ${depends}"
 short_desc="Signal Private Messenger for Linux"
 maintainer="dkwo <npiazza@disroot.org>"
 license="AGPL-3.0-only"
 homepage="https://github.com/signalapp/Signal-Desktop"
 distfiles="https://github.com/signalapp/Signal-Desktop/archive/v${version}.tar.gz"
-checksum=5a535436d7630068cb4afc5ec574e3970be9820a90c75b2275804a56752443a7
+checksum=9b0fca8795c8e282a0d90034b23ddd9ef5d5a6d6912b2e4fbebf7955befc7e45
 nostrip_files="signal-desktop"
-nocross="gyp -> aarch64-linux-gnu-gcc: error: unrecognized command-line option '-m64'"
 
 post_patch() {
+	if [ "$CROSS_BUILD" ]; then
+		# Defer native rebuild to packaging, when target arch is known.
+		vsed -i '/fs-xattr@/s/true/false/' pnpm-workspace.yaml
+		vsed -i 's/ && pnpm run electron:install-app-deps//' package.json
+	fi
+
 	case ${XBPS_TARGET_MACHINE} in
 		aarch64*)
 			vsed -i 's/xxxtarget/arm64/' package.json
@@ -29,28 +33,32 @@ post_patch() {
 }
 
 do_build() {
-	# Install dependencies
-	pnpm install
-
-	# Install and build sticker creator
-	pnpm install --dir sticker-creator
+	pnpm install --frozen-lockfile
 	pnpm --prefix ./sticker-creator/ run build
-
-	# Build
-	pnpm run generate
 	pnpm run build
-	SIGNAL_ENV=production tasje pack
+	tasje generate-desktop
 }
 
 do_check() {
-	# fixme: it complains about sandbox/missing files
-	# pnpm run test
-	:
+	# Node 24 lacks Map.prototype.getOrInsert. Migration 1100 has a 50 ms limit.
+	NODE_ENV=test pnpm exec mocha --node-option=js-base-64 --timeout 60s \
+		--file ts/test-node/setup.dom.ts \
+		--exclude ts/test-node/util/groupByFirstInitial_test.std.ts \
+		--exclude ts/test-node/sql/migration_1100_test.node.ts \
+		'ts/test-node/**/*_test.{std,node}.{ts,tsx}' \
+		'scripts/**/*_test.mts' '.github/scripts/**/*_test.mts'
+	pnpm exec vitest run --project axo-node
+	pnpm run test-oxlint
+	node --import=tsx build/intl-linter/linter.node.ts --test
 }
 
 do_install() {
 	vmkdir usr/lib/signal-desktop
 	vcopy release/linux*-unpacked/* usr/lib/signal-desktop
+
+	for policy in build/org.signalapp.*.policy; do
+		vinstall "$policy" 644 usr/share/polkit-1/actions
+	done
 
 	vmkdir usr/bin
 	ln -s /usr/lib/signal-desktop/signal-desktop ${DESTDIR}/usr/bin/
@@ -58,7 +66,7 @@ do_install() {
 	vinstall tasje_out/signal.desktop 644 usr/share/applications
 
 	for size in 16 24 32 48 64 128 256 512 1024; do
-		vinstall tasje_out/icons/${size}x${size}.png 644 usr/share/icons/hicolor/${size}x${size}/apps signal-desktop.png
+		vinstall build/icons/png/${size}x${size}.png 644 usr/share/icons/hicolor/${size}x${size}/apps signal-desktop.png
 	done
 
 	vlicense LICENSE
