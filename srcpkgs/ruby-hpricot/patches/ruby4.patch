@@ -1,0 +1,107 @@
+Fix build with Ruby 4.1 / RubyGems 4:
+- Remove deprecated has_rdoc= from hpricot.gemspec.
+- Migrate Data_Make_Struct/DATA_PTR to TypedData_Make_Struct/RTYPEDDATA_DATA.
+- Remove removed OBJ_TAINT/OBJ_TAINTED and Ruby 1.8.6 RHASH fallback.
+
+diff -ruN hp-a/ext/hpricot_scan/hpricot_scan.c hp-b/ext/hpricot_scan/hpricot_scan.c
+--- a/ext/hpricot_scan/hpricot_scan.c	2012-01-18 05:31:44.000000000 +1100
++++ b/ext/hpricot_scan/hpricot_scan.c	2026-12-30 18:16:53.404000000 +1100
+@@ -45,7 +45,7 @@
+ #define H_ELE_HASH     6
+ #define H_ELE_CHILDREN 7
+ 
+-#define HSTRUCT_PTR(ele) ((struct hpricot_struct*)DATA_PTR(ele))->ptr
++#define HSTRUCT_PTR(ele) ((struct hpricot_struct*)RTYPEDDATA_DATA(ele))->ptr
+ 
+ #define H_ELE_GET(ele, idx)      HSTRUCT_PTR(ele)[idx]
+ #define H_ELE_SET(ele, idx, val) HSTRUCT_PTR(ele)[idx] = val
+@@ -143,30 +143,9 @@
+     raw = tag;
+   }
+   ary = rb_ary_new3(4, sym, tag, attr, raw);
+-  if (taint) {
+-    OBJ_TAINT(ary);
+-    OBJ_TAINT(tag);
+-    OBJ_TAINT(attr);
+-    OBJ_TAINT(raw);
+-  }
+   rb_yield(ary);
+ }
+ 
+-#ifndef RHASH_TBL
+-/* rb_hash_lookup() is only in Ruby 1.8.7 */
+-static VALUE
+-our_rb_hash_lookup(VALUE hash, VALUE key)
+-{
+-  VALUE val;
+-
+-  if (!st_lookup(RHASH(hash)->tbl, key, &val)) {
+-    return Qnil; /* without Hash#default */
+-  }
+-
+-  return val;
+-}
+-#define rb_hash_lookup our_rb_hash_lookup
+-#endif
+ 
+ static void
+ rb_hpricot_add(VALUE focus, VALUE ele)
+@@ -458,7 +437,7 @@
+ #endif
+ 
+   rb_scan_args(argc, argv, "11", &port, &opts);
+-  taint = OBJ_TAINTED(port);
++  taint = 0;
+   io = rb_respond_to(port, s_read);
+   if (!io)
+   {
+@@ -6632,13 +6611,19 @@
+   free(st);
+ }
+ 
++static const rb_data_type_t hpricot_struct_type = {
++  "hpricot_struct",
++  { hstruct_mark, hstruct_free, NULL },
++  0, 0, RUBY_TYPED_FREE_IMMEDIATELY
++};
++
+ static VALUE
+ alloc_hpricot_struct8(VALUE klass)
+ {
+   VALUE obj;
+   struct hpricot_struct* st;
+ 
+-  obj = Data_Make_Struct(klass, struct hpricot_struct, hstruct_mark, hstruct_free, st);
++  obj = TypedData_Make_Struct(klass, struct hpricot_struct, &hpricot_struct_type, st);
+ 
+   st->len = 8;
+   st->ptr = ALLOC_N(VALUE, 8);
+@@ -6654,7 +6639,7 @@
+   VALUE obj;
+   struct hpricot_struct* st;
+ 
+-  obj = Data_Make_Struct(klass, struct hpricot_struct, hstruct_mark, hstruct_free, st);
++  obj = TypedData_Make_Struct(klass, struct hpricot_struct, &hpricot_struct_type, st);
+ 
+   st->len = 2;
+   st->ptr = ALLOC_N(VALUE, 2);
+@@ -6670,7 +6655,7 @@
+   VALUE obj;
+   struct hpricot_struct* st;
+ 
+-  obj = Data_Make_Struct(klass, struct hpricot_struct, hstruct_mark, hstruct_free, st);
++  obj = TypedData_Make_Struct(klass, struct hpricot_struct, &hpricot_struct_type, st);
+ 
+   st->len = 3;
+   st->ptr = ALLOC_N(VALUE, 3);
+diff -ruN hp-a/hpricot.gemspec hp-b/hpricot.gemspec
+--- a/hpricot.gemspec	2012-01-18 05:31:44.000000000 +1100
++++ b/hpricot.gemspec	2026-12-30 18:16:53.403000000 +1100
+@@ -9,7 +9,6 @@
+   s.extensions = ["ext/fast_xs/extconf.rb", "ext/hpricot_scan/extconf.rb"]
+   s.extra_rdoc_files = ["README.md", "CHANGELOG", "COPYING"]
+   s.files = %w(.gitignore CHANGELOG COPYING README.md Rakefile ext/fast_xs/FastXsService.java ext/fast_xs/extconf.rb ext/fast_xs/fast_xs.c ext/hpricot_scan/HpricotCss.java ext/hpricot_scan/HpricotScanService.java ext/hpricot_scan/MANIFEST ext/hpricot_scan/extconf.rb ext/hpricot_scan/hpricot_common.rl ext/hpricot_scan/hpricot_css.c ext/hpricot_scan/hpricot_css.java.rl ext/hpricot_scan/hpricot_css.rl ext/hpricot_scan/hpricot_scan.c ext/hpricot_scan/hpricot_scan.h ext/hpricot_scan/hpricot_scan.java.rl ext/hpricot_scan/hpricot_scan.rl extras/hpricot.png hpricot.gemspec lib/hpricot.rb lib/hpricot/blankslate.rb lib/hpricot/builder.rb lib/hpricot/elements.rb lib/hpricot/htmlinfo.rb lib/hpricot/inspect.rb lib/hpricot/modules.rb lib/hpricot/parse.rb lib/hpricot/tag.rb lib/hpricot/tags.rb lib/hpricot/traverse.rb lib/hpricot/xchar.rb setup.rb test/files/basic.xhtml test/files/boingboing.html test/files/cy0.html test/files/immob.html test/files/pace_application.html test/files/tenderlove.html test/files/uswebgen.html test/files/utf8.html test/files/week9.html test/files/why.xml test/load_files.rb test/nokogiri-bench.rb test/test_alter.rb test/test_builder.rb test/test_parser.rb test/test_paths.rb test/test_preserved.rb test/test_xml.rb)
+-  s.has_rdoc = true
+   s.homepage = %q{http://wiki.github.com/hpricot/hpricot}
+   s.rdoc_options = ["--quiet", "--title", "The Hpricot Reference", "--main", "README", "--inline-source"]
+   s.require_paths = ["lib"]
