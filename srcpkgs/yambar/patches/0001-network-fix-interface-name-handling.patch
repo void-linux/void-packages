@@ -1,0 +1,34 @@
+Subject: network: fix interface name handling in link updates
+
+Avoid falling through from IFLA_IFNAME into IFLA_OPERSTATE. Replace the
+stored name only when it changes, freeing the previous allocation.
+
+--- a/modules/network.c
++++ b/modules/network.c
+@@ -590,11 +590,21 @@ handle_link(struct module *mod, uint16_t
+ 
+     for (const struct rtattr *attr = IFLA_RTA(msg); RTA_OK(attr, len); attr = RTA_NEXT(attr, len)) {
+         switch (attr->rta_type) {
+-        case IFLA_IFNAME:
+-            mtx_lock(&mod->lock);
+-            iface->name = strdup((const char *)RTA_DATA(attr));
+-            LOG_DBG("%s: index=%d", iface->name, iface->index);
+-            mtx_unlock(&mod->lock);
++        case IFLA_IFNAME: {
++            const char *name = RTA_DATA(attr);
++
++            if (iface->name == NULL || strcmp(iface->name, name) != 0) {
++                char *new_name = strdup(name);
++                if (new_name != NULL) {
++                    mtx_lock(&mod->lock);
++                    free(iface->name);
++                    iface->name = new_name;
++                    mtx_unlock(&mod->lock);
++                }
++            }
++            break;
++        }
++
+         case IFLA_OPERSTATE: {
+             uint8_t operstate = *(const uint8_t *)RTA_DATA(attr);
+             if (iface->state == operstate)
