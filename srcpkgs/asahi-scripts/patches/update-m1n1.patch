@@ -1,0 +1,97 @@
+--- a/update-m1n1
++++ b/update-m1n1
+@@ -7,6 +7,11 @@
+ 
+ [ -n "$M1N1_UPDATE_DISABLED" ] && exit 0
+ 
++if [ -n "$VERSION" ] && [ -z "$1" ]; then
++    [ -z "$BOOT" ] || [ -d "$BOOT" ] || exit 0
++    [ -z "$TARGET" ] || [ -d "$(dirname "$TARGET")" ] || exit 0
++fi
++
+ if [ -e "$(dirname "$0")"/functions.sh ]; then
+     . "$(dirname "$0")"/functions.sh
+ else
+@@ -18,9 +23,11 @@
+ : ${U_BOOT:="$SOURCE/u-boot-nodtb.bin"}
+ : ${TARGET:="$1"}
+ : ${CONFIG:=/etc/m1n1.conf}
++: "${BOOT:=/boot}"
++[ -n "$VERSION" ] && : "${DTBS:=${BOOT}/dtbs/dtbs-${VERSION}}"
+ 
+ if [ -z "$DTBS" ]; then
+-    warn "ERROR: DTBS config unset or empty, see `/etc/default/update-m1n1`"
++    warn "ERROR: DTBS config unset or empty, see /etc/default/update-m1n1"
+     exit 1
+ fi
+ 
+@@ -30,19 +37,17 @@
+     DTBS="${DTBS}/apple/t6*.dtb ${DTBS}/apple/t81*.dtb"
+ fi
+ 
+-umount=false
+-
+ m1n1config=/run/m1n1.conf
+->"$m1n1config"
++: >"$m1n1config"
+ 
+ if [ -e "$CONFIG" ]; then
+     info "Reading m1n1 config from $CONFIG:"
+-    while read line; do
++    while IFS= read -r line || [ -n "$line" ]; do
+         case "$line" in
+             "") ;;
+             \#*) ;;
+             chosen.*=*|display=*|mitigations=*)
+-                echo "$line" >> "$m1n1config"
++                printf '%s\n' "$line" >> "$m1n1config"
+                 info "  Option: $line"
+                 ;;
+             *)
+@@ -55,23 +60,35 @@
+ if [ -z "$TARGET" ]; then
+     mount_sys_esp /run/.system-efi
+     TARGET="/run/.system-efi/m1n1/boot.bin"
+-    umount=true
++    trap 'umount /run/.system-efi' EXIT
+ fi
+ 
+-cat "$M1N1" $DTBS >"${TARGET}.new"
+-gzip -nc "$U_BOOT" >>"${TARGET}.new"
+-cat "$m1n1config" >>"${TARGET}.new"
++case "${PAYLOAD:-uboot}" in
++    uboot)
++        cat "$M1N1" $DTBS >"${TARGET}.new"
++        gzip -nc "$U_BOOT" >>"${TARGET}.new"
++        cat "$m1n1config" >>"${TARGET}.new"
++        ;;
++    kernel)
++        : "${VERSION:?missing kernel version}"
++        cat "$M1N1" "$m1n1config" $DTBS >"${TARGET}.new"
++        gzip -nc "${INITRAMFS:?missing initramfs path}" >>"${TARGET}.new"
++        gzip -nc "${BOOT}/vmlinux-${VERSION}" >>"${TARGET}.new"
++        ;;
++    *)
++        warn "ERROR: unknown PAYLOAD: $PAYLOAD"
++        exit 1
++        ;;
++esac
+ 
+ if [ -e "$TARGET" ]; then
+-    # clobber "${TARGET}.old" only if "$TARGET" changes, use sha512sum to
+-    # avoid dependency on diffutils
+-    SHA512_CUR=$(sha512sum "$TARGET"     | cut -d' ' -f1)
+-    SHA512_NEW=$(sha512sum "$TARGET.new" | cut -d' ' -f1)
+-    [ "$SHA512_CUR" != "$SHA512_NEW" ] && cp --preserve=timestamps -f "$TARGET" "${TARGET}.old"
++    # Only replace the backup if the images differ.
++    cmp -s "$TARGET" "${TARGET}.new" || {
++        [ "$?" -eq 1 ] || exit 1
++        cp -pf "$TARGET" "${TARGET}.old"
++    }
+ fi
+ 
+ mv -f "${TARGET}.new" "$TARGET"
+ 
+ echo "m1n1 updated at ${TARGET}"
+-$umount && umount /run/.system-efi
+-true
