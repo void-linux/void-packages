@@ -1,0 +1,74 @@
+# Template file for 'handy'
+pkgname=handy
+version=0.10.2
+revision=1
+build_helper="rust"
+hostmakedepends="cargo nodejs jq pkg-config cmake shaderc"
+makedepends="libX11-devel libXi-devel libXtst-devel dbus-devel libglib-devel atk-devel cairo-devel pango-devel gtk+3-devel
+ libwebkit2gtk41-devel alsa-lib-devel Vulkan-Headers vulkan-loader-devel SPIRV-Headers gtk-layer-shell-devel rust-std"
+depends="libayatana-appindicator"
+short_desc="Free, offline and extensible speech-to-text app (Tauri/WebKit)"
+maintainer="Lobo <fpvmorais@gmail.com>"
+license="MIT"
+homepage="https://github.com/cjpais/Handy"
+changelog="https://github.com/cjpais/Handy/releases"
+distfiles="https://github.com/cjpais/Handy/archive/refs/tags/v${version}.tar.gz"
+checksum=9cc52dcbd16e6c4a71855b435b1196fb6a5da394c7d23aac81b33e31dd3ea69b
+noshlibprovides=yes
+
+case "$XBPS_TARGET_MACHINE" in
+	armv[67]l*)
+		# error: inlining failed in call to 'always_inline' 'vshrn_n_s64': target specific option mismatch
+		broken="NEON SIMD incompatibility in opusic-sys"
+		;;
+	i686*)
+		# error: Your current platform "linux" and architecture "ia32" combination is not yet supported by the native Rollup build
+		broken="native Rollup builds not supported on i686"
+		;;
+esac
+
+post_patch() {
+	# remove the bun-dependent postinstall script to allow building with npm
+	jq 'del(.scripts.postinstall)' \
+		package.json > package.json.tmp && mv package.json.tmp package.json
+}
+
+pre_build() {
+	npm install --include=dev
+	cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+}
+
+do_build() {
+	npm run build
+	cargo build --manifest-path src-tauri/Cargo.toml \
+		--target "${RUST_TARGET}" --release --frozen --features "tauri/custom-protocol"
+}
+
+do_install() {
+	vbin "src-tauri/target/${RUST_TARGET}/release/handy"
+	vmkdir usr/lib/Handy/resources
+	vcopy "src-tauri/resources/*" usr/lib/Handy/resources
+	vcopy "src-tauri/transcribe-libs/*" usr/lib/Handy
+
+	# there is no .desktop file shipped by upstream, so vendor it
+	cat > handy.desktop <<-EOF
+		[Desktop Entry]
+		Name=Handy
+		Comment=Offline speech-to-text application
+		Exec=handy
+		Icon=handy
+		Terminal=false
+		Type=Application
+		Categories=Utility;Accessibility;
+		StartupNotify=true
+	EOF
+
+	vinstall handy.desktop 644 usr/share/applications
+	vinstall src-tauri/icons/32x32.png 644 usr/share/icons/hicolor/32x32/apps handy.png
+	vinstall src-tauri/icons/128x128.png 644 usr/share/icons/hicolor/128x128/apps handy.png
+	vinstall src-tauri/icons/128x128@2x.png 644 usr/share/icons/hicolor/256x256/apps handy.png
+}
+
+post_install() {
+	vlicense LICENSE
+}
